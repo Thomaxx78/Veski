@@ -290,7 +290,7 @@ function buildEnvironment(halfLen) {
   {
     const bg = concreteSet(Math.round(len / 1.5), 2);   // gravier fin, répété en longueur
     const ballast = new THREE.Mesh(
-      new THREE.BoxGeometry(len, 0.14, 3.6),
+      new THREE.BoxGeometry(len, 0.14, 2.9),   // ballast un peu plus large que les traverses
       new THREE.MeshStandardMaterial({ map:bg.diff, normalMap:bg.nor, roughnessMap:bg.rough,
         color:0x1d1a15, roughness:1.0, metalness:0.0, envMapIntensity:0.25 })
     );
@@ -302,15 +302,15 @@ function buildEnvironment(halfLen) {
   // ── Traverses : uniquement sous les rails, enfoncées dans le ballast ──────
   const tieMat = new THREE.MeshStandardMaterial({ color:0x19150f, roughness:1.0 });
   for (let s = sRear; s < sFront; s += 0.65) {
-    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.1, 2.9), tieMat);
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.1, 2.4), tieMat);  // traverse ~2.4m
     tie.position.copy(axisP(s, 0, 0.05));
     tie.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1), TRAIN_RGHT);
     scene.add(tie);
   }
 
-  // ── Rails : acier poli brillant sur le dessus (posés sur les traverses) ────
+  // ── Rails : écartement réel 1,435 m (±0,7175), acier poli brillant ────────
   const railMat = new THREE.MeshStandardMaterial({ color:0xb8b2a4, roughness:0.16, metalness:1.0, envMapIntensity:2.2 });
-  [-1.08, 1.08].forEach(lat => {
+  [-0.7175, 0.7175].forEach(lat => {
     const r = new THREE.Mesh(
       new THREE.TubeGeometry(new THREE.LineCurve3(axisP(sRear,lat,0.11), axisP(sFront,lat,0.11)), 2, 0.07, 8, false),
       railMat
@@ -466,7 +466,17 @@ loader.load(TRAIN_URL, gltf => {
   car.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(car);
   const size = box.getSize(new THREE.Vector3());
-  car.position.set(-(box.min.x+box.max.x)/2, -box.min.y, -(box.min.z+box.max.z)/2);
+
+  // ── Correction d'échelle ──────────────────────────────────────────────────
+  // Carrosserie mesurée : 4,135 m de large pour 3,70 m de haut. Un R46 réel fait
+  // ~3,05 m de large et ~3,6 m de haut → la HAUTEUR est juste, le modèle est
+  // étiré en LARGEUR. On corrige donc l'axe Z seul (longueur/hauteur conservées).
+  const BODY_WIDTH_M = 3.05;
+  car.scale.z = BODY_WIDTH_M / size.z;        // ≈ 0.738
+  car.updateMatrixWorld(true);
+  const box2 = new THREE.Box3().setFromObject(car);
+  size.copy(box2.getSize(new THREE.Vector3()));   // size reflète désormais la largeur corrigée
+  car.position.set(-(box2.min.x+box2.max.x)/2, -box2.min.y, -(box2.min.z+box2.max.z)/2);
 
   // Matière verre dédiée : les vitres partagent les matières du corps (LateralTren,
   // PuertasLaterales…), donc on les repère par NOM DE MESH et on leur donne cette
@@ -798,9 +808,16 @@ function animate() {
   // sol du bas → la face remplit presque l'écran à 100 %.
   const _cl = trainGroup.worldToLocal(eyePos.clone());
   const _tx = Math.max(-trainHalfLen, Math.min(trainHalfLen, _cl.x + 12));
-  const _fr = Math.max(0, Math.min(1, (st - 0.80) / 0.20));   // 0 avant 0.80 → 1 à 1.0
-  const _ly = 1.7 + _fr * _fr * (3 - 2 * _fr) * 0.9;          // 1.7 → 2.6 (smoothstep)
+  const _fr = Math.max(0, Math.min(1, (st - 0.70) / 0.30));   // 0 avant 0.70 → 1 à 1.0
+  const _frS = _fr * _fr * (3 - 2 * _fr);                      // smoothstep
+  const _ly = 1.7 + _frS * 0.9;                                // cible 1.7 → 2.6
   camera.lookAt(trainGroup.localToWorld(new THREE.Vector3(_tx, _ly, 0)));
+
+  // Correction focale : on resserre progressivement la focale vers ~40° d'angle
+  // vertical en phase frontale (sans avancer la caméra → distance de sécurité
+  // gardée) pour que la face avant remplisse ~85-95 % de la hauteur.
+  const _fov = 55 - _frS * 15;                                 // 55° → 40°
+  if (Math.abs(camera.fov - _fov) > 0.01) { camera.fov = _fov; camera.updateProjectionMatrix(); }
 
   // Expo : fort retrait en phase frontale (vue on-axis = couloir de lampes cumulé)
   const lx = Math.max(0, Math.min(1, (st - 0.55) / 0.23));
