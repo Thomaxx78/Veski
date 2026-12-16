@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VESKI — Step D (station)</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;background:#000;font-family:'Courier New',monospace;overflow-x:hidden}
+#canvas-wrap{position:fixed;top:0;left:0;width:100%;height:100svh;overflow:hidden}
+canvas{display:block;width:100%!important;height:100%!important}
+#scroll-driver{height:500vh}
+#hud{position:fixed;top:0;left:0;right:0;padding:10px 14px;pointer-events:none;z-index:10;display:flex;justify-content:space-between}
+#hud-left{color:#cc2222;font-size:11px;line-height:1.5;text-transform:uppercase;letter-spacing:.08em}
+#hud-left strong{font-size:12px;display:block}
+#hud-right{color:#cc2222;font-size:10px;text-align:right;line-height:1.6}
+#loader{position:fixed;inset:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:100;transition:opacity .6s}
+#loader.hidden{opacity:0;pointer-events:none}
+#loader-title{color:#cc2222;font-size:11px;letter-spacing:.2em;margin-bottom:16px;text-transform:uppercase}
+#loader-bar-wrap{width:200px;height:2px;background:#222}
+#loader-bar{height:100%;background:#cc2222;width:0%;transition:width .3s}
+#loader-text{color:#444;font-size:10px;margin-top:12px;letter-spacing:.1em}
+</style>
+</head>
+<body>
+<div id="scroll-driver"><div id="canvas-wrap"><canvas id="c"></canvas></div></div>
+<div id="hud">
+  <div id="hud-left"><strong>▶ VESKI — STEP D · STATION</strong><span id="hud-model">chargement…</span></div>
+  <div id="hud-right"><span id="hud-tris">— tri</span><br><span id="hud-mb">— MB</span></div>
+</div>
+<div id="loader">
+  <div id="loader-title">VESKI — ÉTAPE D</div>
+  <div id="loader-bar-wrap"><div id="loader-bar"></div></div>
+  <div id="loader-text">Initialisation…</div>
+</div>
+
+<script type="importmap">{"imports":{
+  "three":"https://unpkg.com/three@0.169.0/build/three.module.js",
+  "three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"
+}}</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader }     from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'https://unpkg.com/meshoptimizer@0.21.0/meshopt_decoder.module.js';
+
+// Milestone 1 de D1 : géométrie de la station en LUMIÈRE NEUTRE, sans effets.
+// Panneaux new-yorkais retirés. Quai prolongé à ~90 m par répétition de modules.
+const params = new URLSearchParams(location.search);
+const IS_MOBILE = window.innerWidth < 768;
+
+const loaderEl = document.getElementById('loader');
+const barEl = document.getElementById('loader-bar'), textEl = document.getElementById('loader-text');
+function setLoad(p,m){ barEl.style.width=p+'%'; if(m) textEl.textContent=m; }
+function hideLoader(){ loaderEl.classList.add('hidden'); setTimeout(()=>loaderEl.remove(),700); }
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:!IS_MOBILE, powerPreference:'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, IS_MOBILE?1.5:2));
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.2;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x202020);
+
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 500);
+camera.position.set(0, 2, 12);
+
+function resize(){ const w=canvas.clientWidth,h=canvas.clientHeight; renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix(); }
+window.addEventListener('resize', resize);
+
+// ── Lumière neutre forte (phase 1 : on juge la géométrie, pas l'ambiance) ────
+scene.add(new THREE.AmbientLight(0xffffff, 1.3));
+const dl1 = new THREE.DirectionalLight(0xffffff, 2.2); dl1.position.set(20,40,20); scene.add(dl1);
+const dl2 = new THREE.DirectionalLight(0xffffff, 1.2); dl2.position.set(-20,20,-25); scene.add(dl2);
+
+// ── Panneaux / décalcos new-yorkais à retirer ───────────────────────────────
+const NYC_RE = /cartelsalida|cartelinformativo|cartelpilar|joineddecals|numerovias|megafono/i;
+
+let stationRoot = null, moduleLen = 0, platAxis = 'x';
+window.__measureStation = function(){
+  if(!stationRoot) return null;
+  const box = new THREE.Box3().setFromObject(stationRoot);
+  const s = box.getSize(new THREE.Vector3());
+  return { x:+s.x.toFixed(2), y:+s.y.toFixed(2), z:+s.z.toFixed(2),
+    min:[+box.min.x.toFixed(2),+box.min.y.toFixed(2),+box.min.z.toFixed(2)],
+    max:[+box.max.x.toFixed(2),+box.max.y.toFixed(2),+box.max.z.toFixed(2)] };
+};
+
+setLoad(10,'Chargement station…');
+await MeshoptDecoder.ready;
+const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
+
+const STATION_URL = params.get('m') === 'opt' ? '/models/r46_station_opt.glb' : '/models/r46_station_v2.glb';
+loader.load(STATION_URL, gltf => {
+  const st = gltf.scene;
+  st.updateMatrixWorld(true);
+  // Retrait des panneaux NYC
+  let removed = 0; const toRemove = [];
+  let sample = null;
+  st.traverse(o => {
+    if(!o.isMesh) return;
+    const mats = Array.isArray(o.material)?o.material:[o.material];
+    const name = (o.name||'') + ' ' + mats.map(m=>m&&m.name||'').join(' ');
+    if (NYC_RE.test(name)) toRemove.push(o);
+    if (!sample && o.geometry.attributes.position) {
+      const v = new THREE.Vector3().fromBufferAttribute(o.geometry.attributes.position, 0);
+      v.applyMatrix4(o.matrixWorld);
+      sample = { name:o.name, v:v.toArray().map(x=>+x.toFixed(1)), scale:o.scale.toArray().map(x=>+x.toFixed(3)) };
+    }
+  });
+  console.log('[VERT0] '+JSON.stringify(sample));
+  toRemove.forEach(o => { o.parent && o.parent.remove(o); removed++; });
+
+  // Centrer la station sur l'origine, poser le sol à y=0
+  const box = new THREE.Box3().setFromObject(st);
+  st.position.sub(box.getCenter(new THREE.Vector3()).setY(box.min.y));
+  st.updateMatrixWorld(true);
+
+  stationRoot = st;
+  scene.add(st);
+
+  // DEBUG : matière de contrôle + comptage, pour diagnostiquer le rendu vide
+  let meshN=0, triN=0;
+  st.traverse(o=>{ if(!o.isMesh) return; meshN++;
+    const g=o.geometry; const idx=g.index; triN += idx? idx.count/3 : (g.attributes.position?g.attributes.position.count/3:0);
+    if (params.has('wire')) o.material = new THREE.MeshStandardMaterial({color:0xcc8844, roughness:0.8, side:THREE.DoubleSide});
+  });
+  window.__dbg = { meshN, triN: Math.round(triN) };
+  console.log(`[DBG] meshes=${meshN} triangles=${Math.round(triN)}`);
+  window.__renderInfo = () => {
+    const bx = new THREE.Box3().setFromObject(stationRoot);
+    let vis=0; stationRoot.traverse(o=>{ if(o.isMesh && o.visible) vis++; });
+    return { calls:renderer.info.render.calls, tris:renderer.info.render.triangles,
+      visMeshes:vis, boxMin:bx.min.toArray().map(v=>+v.toFixed(1)), boxMax:bx.max.toArray().map(v=>+v.toFixed(1)),
+      camPos:camera.position.toArray().map(v=>+v.toFixed(1)) };
+  };
+
+  // Mesure + axe long du quai
+  const b2 = new THREE.Box3().setFromObject(st);
+  const sz = b2.getSize(new THREE.Vector3());
+  platAxis = sz.x >= sz.z ? 'x' : 'z';
+  moduleLen = platAxis==='x' ? sz.x : sz.z;
+
+  document.getElementById('hud-model').textContent = `station Alex Murias · ${removed} panneaux NYC retirés · module ${moduleLen.toFixed(0)}m`;
+  console.log(`[STATION] bbox x=${sz.x.toFixed(1)} y=${sz.y.toFixed(1)} z=${sz.z.toFixed(1)} · axe=${platAxis} · NYC retirés=${removed}`);
+
+  setLoad(100,'Prêt'); setTimeout(hideLoader,400);
+  resize();
+}, xhr=>{ if(xhr.total) setLoad(10+85*(xhr.loaded/xhr.total), `Station… ${Math.round(xhr.loaded/1e6)} MB`); },
+   err=>{ console.error('station load', err); setLoad(100,'Erreur'); setTimeout(hideLoader,1200); });
+
+// ── Scroll : balayage du quai ───────────────────────────────────────────────
+let scrollT=0, targetT=0;
+window.addEventListener('scroll', ()=>{ const h=document.getElementById('scroll-driver').getBoundingClientRect().height-window.innerHeight; targetT=h>0?Math.max(0,Math.min(1,window.scrollY/h)):0; }, {passive:true});
+
+resize();
+let last=performance.now();
+function animate(){
+  requestAnimationFrame(animate);
+  const now=performance.now(), dt=Math.min((now-last)/1000,0.05); last=now;
+  scrollT += (targetT-scrollT)*Math.min(1,dt*5.5);
+  if(stationRoot){
+    // Marche le long du quai au niveau des yeux. zLat réglable par ?z= pour
+    // localiser le quai vs les voies.
+    const zLat = parseFloat(params.get('z') ?? '4');
+    const x = (scrollT - 0.5) * 80;
+    camera.position.set(x, 1.7, zLat);
+    camera.lookAt(x + 18, 1.4, zLat);
+  }
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
