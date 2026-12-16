@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Train test</title>
+<style>body{margin:0;background:#222;} canvas{display:block;}</style>
+</head><body>
+<canvas id="c"></canvas>
+<div id="info" style="position:fixed;top:8px;left:8px;color:#fff;font:12px monospace;"></div>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { MeshoptDecoder } from 'https://unpkg.com/meshoptimizer@0.21.0/meshopt_decoder.module.js';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x334455);
+
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth/window.innerHeight, 0.05, 2000);
+camera.position.set(30, 10, 30);
+camera.lookAt(0, 2, 0);
+
+const controls = new OrbitControls(camera, canvas);
+controls.target.set(0, 2, 0);
+controls.update();
+
+// Bright lights so nothing is dark
+scene.add(new THREE.AmbientLight(0xffffff, 3.0));
+const sun = new THREE.DirectionalLight(0xffffff, 3.0);
+sun.position.set(10, 20, 10);
+scene.add(sun);
+
+// Ground
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(200,200), new THREE.MeshBasicMaterial({color:0x334433}));
+ground.rotation.x = -Math.PI/2;
+scene.add(ground);
+
+// Axes helper at origin
+scene.add(new THREE.AxesHelper(5));
+
+const info = document.getElementById('info');
+info.textContent = 'Loading…';
+
+await MeshoptDecoder.ready;
+const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
+
+loader.load('/models/r46_train_v2.glb', gltf => {
+  const car = gltf.scene;
+  car.updateMatrixWorld(true);
+
+  // Compute bbox
+  const box = new THREE.Box3().setFromObject(car);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+
+  // Center + floor
+  car.position.set(-center.x, -box.min.y, -center.z);
+  car.updateMatrixWorld(true);
+
+  // All blue so we can see it
+  car.traverse(o => {
+    if (o.isMesh) {
+      o.material = new THREE.MeshStandardMaterial({color:0x2255aa, side:THREE.DoubleSide});
+      o.frustumCulled = false;
+    }
+  });
+
+  scene.add(car);
+
+  // Show bbox
+  const finalBox = new THREE.Box3().setFromObject(car);
+  scene.add(new THREE.Box3Helper(finalBox, 0xff0000));
+
+  // Camera orbiting from the side
+  controls.target.set(0, size.y/2, 0);
+  camera.position.set(size.x * 0.6, size.y * 1.5, size.z * 0.8);
+  controls.update();
+
+  info.textContent = `Loaded: ${size.x.toFixed(1)}×${size.y.toFixed(1)}×${size.z.toFixed(1)}m | center: ${center.x.toFixed(1)},${center.y.toFixed(1)},${center.z.toFixed(1)}`;
+}, xhr => {
+  info.textContent = `Loading… ${Math.round(xhr.loaded/1024/1024)}MB`;
+}, err => {
+  info.textContent = 'ERROR: ' + err;
+  console.error(err);
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body></html>

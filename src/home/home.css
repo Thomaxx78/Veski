@@ -1,0 +1,154 @@
+/* ─── Home layout ─── */
+
+.home-wrap {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* Three.js canvas — fixed to viewport */
+#homeCanvas {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100svh;
+  display: block;
+  z-index: 0;
+}
+
+/* Tear canvas — ShaderMaterial overlay, sits above the Three.js scene */
+#tearCanvas {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100svh;
+  display: block;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 200ms;
+}
+
+#tearCanvas.active {
+  opacity: 1;
+}
+
+/* Scroll spacer — sets the page height */
+.home-scroll-space {
+  height: 700vh;
+  pointer-events: none;
+}
+
+/* ─── Fixed UI ─── */
+.home-ui {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.home-btn-app {
+  position: absolute;
+  top: var(--space-5);
+  right: var(--space-5);
+  pointer-events: all;
+}
+
+.home-btn-app.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 300ms;
+}
+
+/* ─── Progress indicator ─── */
+.home-progress {
+  position: absolute;
+  top: 50%;
+  right: var(--space-4);
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.home-progress__track {
+  width: 2px;
+  height: 120px;
+  background: rgba(233,228,216,0.15);
+  position: relative;
+}
+
+.home-progress__fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  background: #D92B2B;
+  transition: height 100ms linear;
+}
+
+.home-progress__dots {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-progress__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(233,228,216,0.25);
+  transition: background 200ms;
+}
+.home-progress__dot.active {
+  background: #D92B2B;
+}
+
+/* ─── Scroll hint ─── */
+.home-scroll-hint {
+  position: fixed;
+  bottom: calc(var(--space-6) + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  pointer-events: none;
+  z-index: 6;
+  opacity: 1;
+  transition: opacity 400ms;
+}
+
+.home-scroll-hint.hidden { opacity: 0; }
+
+.home-scroll-hint__line {
+  width: 1px;
+  height: 40px;
+  background: rgba(233,228,216,0.4);
+  animation: scrollPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes scrollPulse {
+  0%, 100% { transform: scaleY(0.3); transform-origin: top; opacity: 0.3; }
+  50%       { transform: scaleY(1);   transform-origin: top; opacity: 0.8; }
+}
+
+.home-scroll-hint__label {
+  font-family: var(--font-display);
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  color: rgba(233,228,216,0.4);
+  text-transform: uppercase;
+}
+
+/* ─── Responsive ─── */
+@media (max-width: 600px) {
+  .home-progress { display: none; }
+}

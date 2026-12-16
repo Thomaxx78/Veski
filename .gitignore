@@ -1,0 +1,22 @@
+node_modules/
+sources/
+dist/
+.DS_Store
+
+# Gros binaires sources / intermédiaires (non versionnés)
+*.zip
+*.exr
+!public/mosaic_tunnel_1k.exr
+
+# Modèles : on ne garde que les GLB finaux réellement chargés
+public/models/*
+!public/models/r46_train_desktop.glb
+!public/models/r46_train_mobile.glb
+public/train_preview.glb
+
+# Pages web sauvegardées sans rapport
+Cahier Marketing et IA*
+
+# scripts de mesure jetables
+_measure.mjs
+_diag.mjs

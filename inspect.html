@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>VESKI — Inspection modèles Step A</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0A0908; color: #E9E4D8; font-family: monospace; }
+  h1 { font: 700 18px/1.4 monospace; padding: 16px; color: #D92B2B; letter-spacing: .1em; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; }
+  .view { position: relative; background: #111; }
+  .view canvas { display: block; width: 100%; height: 100%; }
+  .label {
+    position: absolute; bottom: 8px; left: 10px;
+    font: 600 11px monospace; color: #E9E4D8; letter-spacing: .08em;
+    text-shadow: 0 1px 3px #000;
+  }
+  .info { padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 12px; line-height: 1.6; }
+  .card { background: #161412; border: 1px solid #2A2520; padding: 12px; }
+  .card h2 { font-size: 11px; color: #D92B2B; margin-bottom: 8px; letter-spacing: .15em; }
+  .ok  { color: #60D080; }
+  .warn{ color: #E8B820; }
+  .err { color: #D92B2B; }
+</style>
+</head>
+<body>
+<h1>▸ VESKI — ÉTAPE A — INSPECTION MODÈLES</h1>
+<div class="grid" id="grid"></div>
+<div class="info" id="info"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader }   from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { MeshoptDecoder } from 'https://unpkg.com/meshoptimizer@0.21.0/meshopt_decoder.module.js';
+
+const VIEWS = [
+  { label: '① TROIS-QUARTS AVANT — cadrage arrêt en gare', pos: [3, 1.5, 6], target: [0, 1, 0] },
+  { label: '② PROFIL COMPLET — longueur + portes', pos: [8, 1.8, 0], target: [0, 1.5, 0] },
+  { label: '③ AVANT (face) — logo, cabine, feux', pos: [0, 1.5, 7], target: [0, 1.5, 0] },
+  { label: '④ DESSOUS — roues, chassis, rails', pos: [0.5, -1.5, 4], target: [0, 0, 0] },
+];
+
+const grid = document.getElementById('grid');
+const W = Math.floor(window.innerWidth / 2) - 2;
+const H = Math.round(W * 0.56);
+
+const renderers = [], scenes = [], cameras = [];
+
+VIEWS.forEach((v, i) => {
+  const wrap = document.createElement('div');
+  wrap.className = 'view';
+  wrap.style.height = H + 'px';
+  const canvas = document.createElement('canvas');
+  wrap.appendChild(canvas);
+  const lbl = document.createElement('div');
+  lbl.className = 'label';
+  lbl.textContent = v.label;
+  wrap.appendChild(lbl);
+  grid.appendChild(wrap);
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.setSize(W, H);
+  renderer.shadowMap.enabled = true;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.2;
+  renderers.push(renderer);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#0D0C0A');
+  scene.fog = new THREE.FogExp2(0x0D0C0A, 0.06);
+  scenes.push(scene);
+
+  // Lighting
+  const ambient = new THREE.AmbientLight(0xFFEECC, 0.6);
+  scene.add(ambient);
+  const key = new THREE.DirectionalLight(0xFFF5D8, 2.5);
+  key.position.set(3, 5, 4);
+  key.castShadow = true;
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0xC0D8FF, 0.8);
+  fill.position.set(-4, 2, -3);
+  scene.add(fill);
+
+  // Ground plane — skip for dessous view (view 3)
+  if (i !== 3) {
+    const groundGeo = new THREE.PlaneGeometry(30, 30);
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0x1A1714, roughness: 0.9, metalness: 0 });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+  }
+
+  const camera = new THREE.PerspectiveCamera(55, W / H, 0.01, 200);
+  cameras.push(camera);
+
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.05;
+  controls.autoRotate = (i === 0);
+  controls.autoRotateSpeed = 0.4;
+});
+
+// Load GLB
+const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
+
+loader.load('/train_preview.glb', gltf => {
+  const bbox = new THREE.Box3().setFromObject(gltf.scene);
+  const size = bbox.getSize(new THREE.Vector3());
+  const center = bbox.getCenter(new THREE.Vector3());
+
+  // Scale to real dimensions: wheel diameter ~710mm → scale ≈ 0.0293
+  const SCALE = 0.0293;
+  gltf.scene.scale.setScalar(SCALE);
+
+  // Recompute bbox after scale
+  const bbox2 = new THREE.Box3().setFromObject(gltf.scene);
+  const center2 = bbox2.getCenter(new THREE.Vector3());
+  const size2 = bbox2.getSize(new THREE.Vector3());
+
+  // Place train so wheels sit on y=0
+  gltf.scene.position.y = -bbox2.min.y;
+
+  // Cast shadows
+  gltf.scene.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+
+  // The train after repositioning: center2 + y offset
+  const trainCenter = new THREE.Vector3(
+    (bbox2.min.x + bbox2.max.x) / 2,
+    (bbox2.min.y + bbox2.max.y) / 2 - bbox2.min.y,  // after y repositioning
+    (bbox2.min.z + bbox2.max.z) / 2
+  );
+  const D = size2.z * 0.5; // half-length as distance scale
+
+  const tc = trainCenter;
+  // Actual extents after y repositioning
+  const zFront = bbox2.max.z;
+  const yTop   = size2.y;
+
+  const CAM_SETUPS = [
+    // ① trois-quarts avant
+    { pos: new THREE.Vector3(tc.x + D*0.4, tc.y + D*0.15, zFront + D*0.5), look: new THREE.Vector3(tc.x, tc.y, tc.z) },
+    // ② profil complet
+    { pos: new THREE.Vector3(tc.x + D*1.1, tc.y * 0.9, tc.z),              look: new THREE.Vector3(tc.x, tc.y * 0.6, tc.z) },
+    // ③ avant face — camera BEYOND the front end of the train
+    { pos: new THREE.Vector3(tc.x, tc.y, zFront + D*0.45),                 look: new THREE.Vector3(tc.x, tc.y, tc.z) },
+    // ④ dessous — below floor, looking up at chassis/wheels
+    { pos: new THREE.Vector3(tc.x + 1.5, -1.8, tc.z),                      look: new THREE.Vector3(tc.x, 0.4, tc.z) },
+  ];
+
+  // Add to all scenes and position cameras
+  VIEWS.forEach((v, i) => {
+    const clone = gltf.scene.clone();
+    scenes[i].add(clone);
+    cameras[i].position.copy(CAM_SETUPS[i].pos);
+    cameras[i].lookAt(CAM_SETUPS[i].look);
+  });
+
+  // Info panel
+  const trainLen  = size2.z.toFixed(2);
+  const trainW    = size2.x.toFixed(2);
+  const trainH    = size2.y.toFixed(2);
+
+  document.getElementById('info').innerHTML = `
+    <div class="card">
+      <h2>MODÈLE TRAIN</h2>
+      <div>Fichier : train_metro.glb</div>
+      <div>Origine : Sketchfab (Sketchfab-15.37.0)</div>
+      <div>Taille raw : 43.6 MB → opt : 4.4 MB</div>
+      <div class="warn">Triangles : 1 148 043 (rendu) — trop élevé</div>
+      <div class="ok">Après meshopt : compression OK</div>
+    </div>
+    <div class="card">
+      <h2>DIMENSIONS RÉELLES (scale 0.0293)</h2>
+      <div class="${parseFloat(trainLen)>10 && parseFloat(trainLen)<25 ? 'ok':'warn'}">Longueur : ${trainLen} m</div>
+      <div>Largeur : ${trainW} m</div>
+      <div>Hauteur : ${trainH} m</div>
+      <div>Base de référence : roues posées à Y=0</div>
+    </div>
+    <div class="card">
+      <h2>STRUCTURE / SÉPARABILITÉ</h2>
+      <div class="ok">Carrosserie séparable ✓</div>
+      <div class="ok">Roues × 8 (instances) ✓</div>
+      <div class="ok">Face avant (cabine) ✓</div>
+      <div class="ok">Bas de caisse (bottom) ✓</div>
+      <div class="ok">Vitres (alpha BLEND) ✓</div>
+      <div class="warn">Aucune animation de portes</div>
+    </div>
+    <div class="card">
+      <h2>TEXTURES (18 × 1024px PNG)</h2>
+      <div>Matériaux PBR : baseColor + normal + ARM</div>
+      <div class="ok">KHR_materials_specular ✓</div>
+      <div class="warn">Panneaux : style NYC (R46) → à remplacer par Veski</div>
+      <div>Réduction : PNG → WebP 4.4 MB total</div>
+    </div>
+    <div class="card">
+      <h2>MODÈLES MANQUANTS ❌</h2>
+      <div class="err">Station (Alex Murias @Xlay3D)</div>
+      <div class="err">Tunnel (edauretir)</div>
+      <div class="err">Viaduc (Szakal @Grabka)</div>
+      <div class="err">Immeubles Haussmann (Holistique)</div>
+      <div class="err">Train de secours</div>
+    </div>
+    <div class="card">
+      <h2>RESSOURCES DISPONIBLES ✓</h2>
+      <div class="ok">3 HDRI/EXR (tunnel ×2, aube)</div>
+      <div class="ok">concrete_wall_007 — béton (diff+nor+rough)</div>
+      <div class="ok">gravel_stones — ballast (diff+nor+ARM)</div>
+      <div class="ok">long_white_tiles — quai (diff+nor+ARM)</div>
+      <div class="ok">metal_plate_02 — acier (diff+nor+ARM)</div>
+    </div>
+  `;
+
+  // Render loop
+  let frame;
+  function render() {
+    frame = requestAnimationFrame(render);
+    renderers.forEach((r, i) => r.render(scenes[i], cameras[i]));
+  }
+  render();
+
+}, xhr => {
+  document.title = 'Loading… ' + Math.round(xhr.loaded / xhr.total * 100) + '%';
+}, err => {
+  console.error(err);
+  document.getElementById('info').innerHTML = '<div class="card"><div class="err">Erreur chargement: ' + err + '</div></div>';
+});
+</script>
+</body>
+</html>

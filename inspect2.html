@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>VESKI — Étape A+ — Inspection modèles</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#0A0908; color:#E9E4D8; font-family:monospace; overflow-x:hidden; }
+h1 { font:700 13px/1.4 monospace; padding:10px 14px; color:#D92B2B; letter-spacing:.1em;
+     border-bottom:1px solid #2A2520; display:flex; align-items:center; gap:12px; }
+.tabs { display:flex; gap:2px; padding:4px 8px; background:#0D0C0A; }
+.tab  { font:600 10px monospace; padding:5px 12px; letter-spacing:.1em; cursor:pointer;
+        border:1px solid #2A2520; color:#E9E4D8aa; background:#0A0908; text-transform:uppercase; }
+.tab.active  { color:#D92B2B; border-color:#D92B2B; }
+#canvas-wrap { position:relative; }
+canvas#main  { display:block; }
+.section     { display:none; }
+.section.active { display:block; }
+.cell-labels { position:absolute; top:0; left:0; width:100%; height:100%;
+               pointer-events:none; display:grid; }
+.cell-label  { display:flex; align-items:flex-end; padding:0 0 6px 8px;
+               font:600 10px monospace; color:#E9E4D8cc; letter-spacing:.06em;
+               text-shadow:0 1px 3px #000; }
+.badge { display:inline-block; padding:1px 5px; font-size:9px; letter-spacing:.08em;
+         margin-left:6px; }
+.g    { background:#1A3A1A; color:#60D080; }
+.w    { background:#3A2A00; color:#E8B820; }
+.r    { background:#3A0A0A; color:#D92B2B; }
+#statusBar { padding:5px 14px; font:11px monospace; color:#E8B820; background:#0D0C0A;
+             min-height:22px; border-top:1px solid #2A2520; }
+.info { padding:10px 12px; display:grid; gap:8px; font-size:10px; line-height:1.6; }
+.info.cols2 { grid-template-columns:1fr 1fr; }
+.info.cols3 { grid-template-columns:1fr 1fr 1fr; }
+.card { background:#161412; border:1px solid #2A2520; padding:10px; }
+.card h2 { font-size:9px; color:#D92B2B; margin-bottom:5px; letter-spacing:.15em; }
+.ok  { color:#60D080; }
+.warn{ color:#E8B820; }
+.err { color:#D92B2B; }
+</style>
+</head>
+<body>
+<h1>▸ VESKI — ÉTAPE A+ <span style="color:#E9E4D8aa;font-size:10px">Inspection modèles · Ciel · Comparaison</span></h1>
+<div class="tabs">
+  <div class="tab active" data-tab="0">① Train kane_sk06</div>
+  <div class="tab" data-tab="1">② Station R46 (Murias)</div>
+  <div class="tab" data-tab="2">③ Comparaison côte à côte</div>
+  <div class="tab" data-tab="3">④ Ciel citrus_orchard</div>
+</div>
+<div id="canvas-wrap">
+  <canvas id="main"></canvas>
+  <!-- label overlays injected by JS -->
+</div>
+<div id="statusBar">Initialisation…</div>
+<div id="infoPanel"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader }    from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { MeshoptDecoder } from 'https://unpkg.com/meshoptimizer@0.21.0/meshopt_decoder.module.js';
+
+// ── Sizing ─────────────────────────────────────────────────────────────
+const VW = window.innerWidth;
+const VH = Math.round(VW * 0.5);   // total canvas height (holds 2×2 grid)
+const HW = Math.floor(VW / 2);     // half width
+const HH = Math.floor(VH / 2);     // half height
+
+const canvas = document.getElementById('main');
+canvas.width  = VW;
+canvas.height = VH;
+canvas.style.width  = VW + 'px';
+canvas.style.height = VH + 'px';
+document.getElementById('canvas-wrap').style.height = VH + 'px';
+
+// Single renderer — scissor test per cell
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(VW, VH);
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.4;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.autoClear = false;
+
+// ── Helpers ─────────────────────────────────────────────────────────────
+function light(scene) {
+  scene.add(new THREE.AmbientLight(0xFFEECC, 0.5));
+  const k = new THREE.DirectionalLight(0xFFF5D8, 3.5);
+  k.position.set(4, 8, 5); k.castShadow = true; scene.add(k);
+  const f = new THREE.DirectionalLight(0xC0D8FF, 1.0);
+  f.position.set(-5, 3, -4); scene.add(f);
+}
+function ground(scene, col=0x1A1714) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(500,500),
+    new THREE.MeshStandardMaterial({color:col,roughness:.95})
+  );
+  m.rotation.x = -Math.PI/2; m.receiveShadow=true; scene.add(m);
+}
+function mkCam(fov=50) {
+  return new THREE.PerspectiveCamera(fov, HW/HH, 0.01, 2000);
+}
+function mkScene(bg=0x0D0C0A, fogDensity=0.01) {
+  const s = new THREE.Scene();
+  s.background = new THREE.Color(bg);
+  if (fogDensity) s.fog = new THREE.FogExp2(bg, fogDensity);
+  return s;
+}
+function ruler(scene, x, z, h=2.0) {
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.025,0.025,h,6),
+    new THREE.MeshStandardMaterial({color:0xD92B2B,roughness:.4})
+  );
+  pole.position.set(x, h/2, z); scene.add(pole);
+  const cap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055,6,4),
+    new THREE.MeshStandardMaterial({color:0xFFEE00,roughness:.3})
+  );
+  cap.position.set(x, h, z); scene.add(cap);
+  // tick at 1m
+  const tick = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.055,0.055,0.04,6),
+    new THREE.MeshStandardMaterial({color:0xFFEE00})
+  );
+  tick.position.set(x,1.0,z); scene.add(tick);
+}
+
+function fitCam(cam, bbox, side='quarter-front') {
+  const sz = bbox.getSize(new THREE.Vector3());
+  const c  = bbox.getCenter(new THREE.Vector3());
+  const D  = Math.max(sz.x, sz.y, sz.z);
+  if (side === 'quarter-front') {
+    cam.position.set(c.x + D*.38, c.y + D*.18, bbox.max.z + D*.45);
+    cam.lookAt(c.x, c.y*.6, c.z);
+  } else if (side === 'profile') {
+    cam.position.set(c.x + D*.9, c.y + D*.08, c.z);
+    cam.lookAt(c.x, c.y*.6, c.z);
+  } else if (side === 'front-face') {
+    cam.position.set(c.x, c.y*.8, bbox.max.z + D*.4);
+    cam.lookAt(c.x, c.y*.5, c.z);
+  } else if (side === 'topdown') {
+    cam.position.set(c.x, c.y + D*1.2, c.z + 0.001);
+    cam.lookAt(c.x, c.y, c.z);
+  } else if (side === 'wide-perspective') {
+    cam.position.set(c.x + sz.x*.1, c.y + sz.y*.5 + 2, bbox.max.z + sz.z*.9);
+    cam.lookAt(c.x, c.y*.3, c.z);
+  }
+}
+
+// ── Scenes & cameras (8 total, 4 per tab) ──────────────────────────────
+// Tab 0 — Kane_sk06 train
+const sKane = [mkScene(), mkScene(), mkScene(), mkScene()];
+const cKane = [mkCam(50), mkCam(50), mkCam(50), mkCam(55)];
+sKane.forEach(s => { light(s); ground(s); });
+
+// Tab 1 — Station R46
+const sStat = [mkScene(0x111008, 0.008), mkScene(0x111008, 0), mkScene(0x111008, 0.008), mkScene(0x111008, 0)];
+const cStat = [mkCam(65), mkCam(70), mkCam(60), mkCam(65)];
+sStat.forEach(s => light(s));
+
+// Tab 2 — Comparison
+const sComp = [mkScene(), mkScene(), mkScene(), mkScene()];
+const cComp = [mkCam(50), mkCam(50), mkCam(50), mkCam(50)];
+sComp.forEach(s => { light(s); ground(s); });
+
+// Tab 3 — Sky
+const sSky = [new THREE.Scene(), new THREE.Scene(), mkScene(0x0D0C0A, 0), new THREE.Scene()];
+const cSky = [mkCam(80), mkCam(50), mkCam(50), mkCam(60)];
+
+// ── OrbitControls (one per cell, shared canvas) ─────────────────────────
+// We use pointer-based hit detection to route events to correct cell
+const allCtrls = [];
+function mkCtrl(cam, cellIdx) {
+  const ctrl = new OrbitControls(cam, canvas);
+  ctrl.enableDamping = true;
+  ctrl.dampingFactor = 0.06;
+  ctrl._cell = cellIdx;
+  allCtrls.push(ctrl);
+  return ctrl;
+}
+// 16 controls total (4 per tab × 4 tabs) — only update active tab's 4
+[...cKane,...cStat,...cComp,...cSky].forEach((c,i) => mkCtrl(c,i%4));
+
+// Route pointer events to correct control based on mouse position + active tab
+let activeTab = 0;
+function cellFromXY(x,y) {
+  const col = x < HW ? 0 : 1;
+  const row = y < HH ? 0 : 1;
+  return row * 2 + col;
+}
+canvas.addEventListener('pointerdown', e => {
+  const cell = cellFromXY(e.offsetX, e.offsetY);
+  const idx  = activeTab * 4 + cell;
+  allCtrls[idx]._active = true;
+});
+canvas.addEventListener('pointermove', e => {
+  allCtrls.forEach((c,i) => {
+    if (c._active) {
+      // Temporarily move event origin to cell local coords for OrbitControls
+    }
+  });
+});
+canvas.addEventListener('pointerup', () => allCtrls.forEach(c => c._active = false));
+
+// ── Cell definitions (labels per tab) ──────────────────────────────────
+const TAB_META = [
+  {
+    title: '① TRAIN KANE_SK06 — Échelle · Porte · Profil · Dessous',
+    labels: [
+      {t:'① Profil + règle 2m (rouge=1.9m · jaune=2.0m)', badge:'382 681 tri', cls:'w'},
+      {t:'② Avant-cabine face', badge:'CC BY', cls:'g'},
+      {t:'③ Trois-quarts avant', badge:'scale 0.0293', cls:'w'},
+      {t:'④ Dessous / bogies', badge:'kane_sk06', cls:'g'},
+    ]
+  },
+  {
+    title: '② STATION R46 — Alex Murias @Xlay3D — Quai · Rails · Train intégré',
+    labels: [
+      {t:'① Vue d\'ensemble — bout du quai', badge:'CC BY', cls:'g'},
+      {t:'② Top-down — plan de la station', badge:'1,1M tri', cls:'r'},
+      {t:'③ Intérieur train R46', badge:'train séparable', cls:'g'},
+      {t:'④ Zoom rails + quai', badge:'PBR complet', cls:'g'},
+    ]
+  },
+  {
+    title: '③ COMPARAISON — Même angle · Même lumière',
+    labels: [
+      {t:'A — Kane_sk06 — 3/4 avant', badge:'générique', cls:'w'},
+      {t:'B — R46 Murias — 3/4 avant', badge:'réaliste', cls:'g'},
+      {t:'A — Kane_sk06 — profil', badge:'léger', cls:'g'},
+      {t:'B — R46 Murias — profil', badge:'lourd', cls:'w'},
+    ]
+  },
+  {
+    title: '④ CIEL — citrus_orchard_road_puresky (Poly Haven CC0)',
+    labels: [
+      {t:'① Horizon — couleur & lumière', badge:'Pure Sky', cls:'g'},
+      {t:'② Vue zénith', badge:'1K EXR', cls:'g'},
+      {t:'③ 45° — éclairage sol', badge:'CC0', cls:'g'},
+      {t:'④ Contrejour — lever du jour ?', badge:'warm', cls:'w'},
+    ]
+  },
+];
+
+function buildLabels(tabIdx) {
+  document.querySelectorAll('.cell-labels').forEach(e => e.remove());
+  const wrap = document.createElement('div');
+  wrap.className = 'cell-labels';
+  wrap.style.gridTemplateColumns = '1fr 1fr';
+  wrap.style.gridTemplateRows    = '1fr 1fr';
+  TAB_META[tabIdx].labels.forEach(({t, badge, cls}) => {
+    const cell = document.createElement('div');
+    cell.className = 'cell-label';
+    cell.innerHTML = `${t} <span class="badge ${cls}">${badge}</span>`;
+    wrap.appendChild(cell);
+  });
+  document.getElementById('canvas-wrap').appendChild(wrap);
+}
+
+// ── Tab switching ────────────────────────────────────────────────────────
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    activeTab = +tab.dataset.tab;
+    buildLabels(activeTab);
+    updateInfo(activeTab);
+  });
+});
+buildLabels(0);
+
+// ── Scissor render ───────────────────────────────────────────────────────
+const CELLS = [
+  [0, HH, HW, HH],  // TL: x=0, y=HH (flipped), w=HW, h=HH
+  [HW, HH, HW, HH], // TR
+  [0, 0,  HW, HH],  // BL
+  [HW, 0, HW, HH],  // BR
+];
+const CAM_SETS   = [cKane, cStat, cComp, cSky];
+const SCENE_SETS = [sKane, sStat, sComp, sSky];
+
+function renderLoop() {
+  requestAnimationFrame(renderLoop);
+  const cams   = CAM_SETS[activeTab];
+  const scenes = SCENE_SETS[activeTab];
+  const ctrls  = allCtrls.slice(activeTab*4, activeTab*4+4);
+  ctrls.forEach(c => c.update());
+
+  renderer.clear();
+  renderer.setScissorTest(true);
+  CELLS.forEach(([x,y,w,h], i) => {
+    renderer.setViewport(x, y, w, h);
+    renderer.setScissor(x, y, w, h);
+    cams[i].aspect = w / h;
+    cams[i].updateProjectionMatrix();
+    renderer.render(scenes[i], cams[i]);
+  });
+  renderer.setScissorTest(false);
+}
+renderLoop();
+
+// ── LOAD MODELS ──────────────────────────────────────────────────────────
+const gltfLoader = new GLTFLoader();
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+
+let loaded = 0;
+const TOTAL = 5;
+function status(msg) { document.getElementById('statusBar').textContent = msg; }
+
+// ── TAB 0 — Kane_sk06 ───────────────────────────────────────────────────
+gltfLoader.load('/models/metro_train.glb', gltf => {
+  const SCALE = 0.0293;
+  const makeKane = () => {
+    const c = gltf.scene.clone();
+    c.scale.setScalar(SCALE);
+    const bbox = new THREE.Box3().setFromObject(c);
+    c.position.y = -bbox.min.y;
+    c.traverse(o => { if (o.isMesh) { o.castShadow=true; o.receiveShadow=true; } });
+    return { clone: c, bbox: new THREE.Box3().setFromObject(c) };
+  };
+
+  // Panel 0 — profile + ruler
+  const k0 = makeKane(); sKane[0].add(k0.clone);
+  ruler(sKane[0], k0.bbox.min.x - 0.4, k0.bbox.getCenter(new THREE.Vector3()).z, 1.9);
+  ruler(sKane[0], k0.bbox.min.x - 0.7, k0.bbox.getCenter(new THREE.Vector3()).z, 2.0);
+  fitCam(cKane[0], k0.bbox, 'profile');
+
+  // Panel 1 — front face
+  const k1 = makeKane(); sKane[1].add(k1.clone);
+  fitCam(cKane[1], k1.bbox, 'front-face');
+
+  // Panel 2 — 3/4 front
+  const k2 = makeKane(); sKane[2].add(k2.clone);
+  fitCam(cKane[2], k2.bbox, 'quarter-front');
+
+  // Panel 3 — underside
+  const k3 = makeKane(); sKane[3].add(k3.clone);
+  sKane[3].background = new THREE.Color(0x0D0C0A);
+  const bbox3 = k3.bbox, c3 = bbox3.getCenter(new THREE.Vector3());
+  cKane[3].position.set(c3.x + 1.5, -1.5, c3.z);
+  cKane[3].lookAt(c3.x, 0.5, c3.z);
+
+  loaded++; status(`${loaded}/${TOTAL} — Train kane_sk06 chargé (382 681 tri)`);
+  updateInfo(activeTab);
+}, undefined, e => status('ERR train: '+e));
+
+// ── TAB 1 — Station R46 ─────────────────────────────────────────────────
+status('Chargement station R46 (peut prendre 15s)…');
+gltfLoader.load('/models/station_r46_opt.glb', gltf => {
+  // This is the optimized GLB — no textures folder needed (embedded)
+  const SCALE = 0.133;
+  const makeStation = () => {
+    const c = gltf.scene.clone();
+    c.scale.setScalar(SCALE);
+    const bbox = new THREE.Box3().setFromObject(c);
+    c.position.y = -bbox.min.y;
+    c.traverse(o => { if(o.isMesh){o.castShadow=true;o.receiveShadow=true;} });
+    return { clone: c, bbox: new THREE.Box3().setFromObject(c) };
+  };
+
+  const s = makeStation();
+  window._stBbox = s.bbox;
+  const sc = s.bbox.getCenter(new THREE.Vector3());
+  const ssz = s.bbox.getSize(new THREE.Vector3());
+
+  // Panel 0 — end of platform looking in
+  sStat[0].add(s.clone);
+  ruler(sStat[0], sc.x + ssz.x * 0.3, sc.z, 2.0);
+  fitCam(cStat[0], s.bbox, 'wide-perspective');
+
+  // Panel 1 — top-down
+  const s1 = makeStation(); sStat[1].add(s1.clone);
+  fitCam(cStat[1], s1.bbox, 'topdown');
+
+  // Panel 2 — interior of train (close in)
+  const s2 = makeStation(); sStat[2].add(s2.clone);
+  cStat[2].position.set(sc.x + 1.5, sc.y * 0.5 + 0.8, sc.z * 0.6);
+  cStat[2].lookAt(sc.x - 1, sc.y * 0.3, sc.z);
+
+  // Panel 3 — zoom rails + platform edge
+  const s3 = makeStation(); sStat[3].add(s3.clone);
+  cStat[3].position.set(sc.x, 0.6, s.bbox.max.z * 0.4);
+  cStat[3].lookAt(sc.x, 0.2, s.bbox.min.z * 0.3);
+
+  loaded++; status(`${loaded}/${TOTAL} — Station R46 chargée`);
+  updateInfo(activeTab);
+}, xhr => {
+  status(`Station R46 — ${Math.round(xhr.loaded/xhr.total*100)}%…`);
+}, e => status('ERR station: '+e));
+
+// ── TAB 2 — Comparison ───────────────────────────────────────────────────
+gltfLoader.load('/models/metro_train.glb', gltf => {
+  const SCALE = 0.0293;
+  const makeK = () => {
+    const c = gltf.scene.clone(); c.scale.setScalar(SCALE);
+    const b = new THREE.Box3().setFromObject(c);
+    c.position.y = -b.min.y; c.traverse(o=>{if(o.isMesh)o.castShadow=true;});
+    return { clone:c, bbox: new THREE.Box3().setFromObject(c) };
+  };
+  const ka = makeK(), kb = makeK();
+  sComp[0].add(ka.clone); fitCam(cComp[0], ka.bbox, 'quarter-front');
+  sComp[2].add(kb.clone); fitCam(cComp[2], kb.bbox, 'profile');
+  loaded++; status(`${loaded}/${TOTAL} — Comparison kane chargé`);
+}, undefined, e => status('ERR comp: '+e));
+
+gltfLoader.load('/models/station_r46_opt.glb', gltf => {
+  const SCALE = 0.133;
+  // Extract only R46 train by material name
+  const TRAIN_MATS = new Set([
+    'CabezaTren','LateralTren','TechoTren','BajosExterioresTren',
+    'AsientosInteriores','LateralesInteriores','SueloInterior',
+    'TechoInterior','PuertasLaterales','PuertaDelantera','DriverCabin'
+  ]);
+  const filter = (scene) => {
+    const c = scene.clone(); c.scale.setScalar(SCALE);
+    const toRemove = [];
+    c.traverse(o => {
+      if (o.isMesh) {
+        const mn = Array.isArray(o.material) ? o.material[0]?.name : o.material?.name;
+        if (!TRAIN_MATS.has(mn)) toRemove.push(o);
+      }
+    });
+    toRemove.forEach(o => { if(o.parent) o.parent.remove(o); });
+    const b = new THREE.Box3().setFromObject(c);
+    if (b.min.y !== Infinity) c.position.y = -b.min.y;
+    c.traverse(o=>{if(o.isMesh)o.castShadow=true;});
+    return { clone:c, bbox: new THREE.Box3().setFromObject(c) };
+  };
+
+  const ra = filter(gltf.scene), rb = filter(gltf.scene);
+  sComp[1].add(ra.clone); fitCam(cComp[1], ra.bbox, 'quarter-front');
+  sComp[3].add(rb.clone); fitCam(cComp[3], rb.bbox, 'profile');
+  loaded++; status(`${loaded}/${TOTAL} — Comparison R46 chargé`);
+}, undefined, e => status('ERR comp R46: '+e));
+
+// ── TAB 3 — Sky ──────────────────────────────────────────────────────────
+import('three/addons/loaders/EXRLoader.js').then(({ EXRLoader }) => {
+  new EXRLoader().load('/citrus_orchard_road_puresky_1k.exr', tex => {
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+
+    sSky.forEach(s => { s.background = tex; s.environment = tex; });
+
+    // Add ground + box to scenes 2 & 3 for lighting test
+    [sSky[2], sSky[3]].forEach(s => {
+      const g = new THREE.Mesh(
+        new THREE.PlaneGeometry(30,30),
+        new THREE.MeshStandardMaterial({color:0x706858,roughness:.9})
+      );
+      g.rotation.x = -Math.PI/2; s.add(g);
+      const b = new THREE.Mesh(
+        new THREE.BoxGeometry(1,2.2,1),
+        new THREE.MeshStandardMaterial({color:0xE9E4D8,roughness:.4,metalness:.1})
+      );
+      b.position.set(0,1.1,0); s.add(b);
+    });
+
+    // Camera positions for sky panels
+    // ① horizon
+    cSky[0].position.set(0, 0.3, 0.001); cSky[0].lookAt(0, 0.3 + Math.tan(THREE.MathUtils.degToRad(5)), 1);
+    // ② zenith
+    cSky[1].position.set(0, 0.5, 0.001); cSky[1].lookAt(0, 1, 0.001);
+    // ③ 45° with ground
+    cSky[2].position.set(5, 3.5, 7); cSky[2].lookAt(0, 0.5, 0);
+    // ④ contre-jour — look west
+    cSky[3].position.set(-3, 1.5, 4); cSky[3].lookAt(0, 1.5, 0);
+
+    loaded++; status(`${loaded}/${TOTAL} — HDRI citrus_orchard chargé`);
+    updateInfo(activeTab);
+  }, undefined, e => { status('ERR EXR: '+e); loaded++; });
+});
+
+// ── Info panels ──────────────────────────────────────────────────────────
+function updateInfo(tab) {
+  const p = document.getElementById('infoPanel');
+  if (tab === 0) {
+    p.className = 'info cols3';
+    p.innerHTML = `
+    <div class="card">
+      <h2>TRAIN KANE_SK06 (metro_train_3d)</h2>
+      <div class="ok">382 681 tri — dans la limite desktop ✓</div>
+      <div>Scale 0.0293 → L: 15.54m · H: 3.23m · l: 2.06m</div>
+      <div class="warn">Vérifier porte avec règle dans les captures</div>
+      <div class="warn">Modèle générique, style années 80</div>
+      <div>18 textures PNG → WebP 4.4 MB optimisé</div>
+      <div class="ok">CC BY 4.0 (kane_sk06)</div>
+    </div>
+    <div class="card">
+      <h2>SCALE CALIBRATION</h2>
+      <div>Raw Y (hauteur): 110.2 unités</div>
+      <div>Avec 0.0293 → 3.23m (trop bas, R46 = 3.6m)</div>
+      <div class="warn">Avec 0.0327 → 3.60m (meilleur)</div>
+      <div>Porte R46 réelle: 1.90m</div>
+      <div>Avec 0.0293 → porte ≈ ? (voir règle capture)</div>
+      <div>Avec 0.0327 → porte ≈ ? (voir règle capture)</div>
+    </div>
+    <div class="card">
+      <h2>SOURCES DISPONIBLES</h2>
+      <div class="ok">metro_train_3d_-_free_3d.glb ✓</div>
+      <div class="ok">station_r46_opt.glb ✓ (decimé 509k)</div>
+      <div class="ok">metro_tunnel → 168 720 tri ✓</div>
+      <div class="ok">bridge 76m → 55 098 tri ✓</div>
+      <div class="ok">haussmann → 1 315 821 tri (lourd)</div>
+      <div class="ok">citrus_orchard EXR ✓</div>
+    </div>`;
+  } else if (tab === 1) {
+    p.className = 'info cols2';
+    p.innerHTML = `
+    <div class="card">
+      <h2>STATION R46 — CONTENU</h2>
+      <div class="ok">Quai avec sol texturé (SueloModular) ✓</div>
+      <div class="ok">Rails (Vias) ✓</div>
+      <div class="ok">Murs tunnel (ParedTunel) ✓</div>
+      <div class="ok">Piliers station (Pilar) ✓</div>
+      <div class="ok">Train R46 intégré et séparable ✓</div>
+      <div class="ok">Lumières émissives (fluorescents, feux) ✓</div>
+      <div class="ok">Props: bancs, panneaux, caméras, extincteurs ✓</div>
+      <div class="warn">1 113 196 tri — nécessite extraction du train seul</div>
+    </div>
+    <div class="card">
+      <h2>SCALE STATION (auto 0.133)</h2>
+      <div>Largeur quai ≈ 6.6m (plausible NYC/Paris)</div>
+      <div>Longueur segment ≈ 33.9m (plausible)</div>
+      <div>Hauteur plafond ≈ 3.5m ✓</div>
+      <div class="warn">À confirmer visuellement avec règle 2m</div>
+      <div class="ok">CC BY 4.0 (Alex Murias @Xlay3D)</div>
+    </div>`;
+  } else if (tab === 2) {
+    p.className = 'info cols3';
+    p.innerHTML = `
+    <div class="card">
+      <h2>TRAIN A — KANE_SK06</h2>
+      <div class="ok">382 681 tri — léger ✓</div>
+      <div class="ok">Carrosserie séparable ✓</div>
+      <div class="warn">Style générique années 80</div>
+      <div class="warn">Pas d'intérieur</div>
+      <div class="warn">Livrée turquoise NYC à reskin</div>
+    </div>
+    <div class="card">
+      <h2>TRAIN B — R46 MURIAS (extrait de la station)</h2>
+      <div class="err">~250k tri (extrait) — plus lourd</div>
+      <div class="ok">Intérieur complet (sièges, sol, plafond) ✓</div>
+      <div class="ok">Feux de signalisation emissifs ✓</div>
+      <div class="ok">Cabine conducteur détaillée ✓</div>
+      <div class="ok">Livrée argentée R46 authentique ✓</div>
+    </div>
+    <div class="card">
+      <h2>RECOMMANDATION</h2>
+      <div>→ voir captures côte à côte</div>
+      <div class="ok">Si intro: R46 Murias, plus réaliste</div>
+      <div class="ok">Si mobile: Kane_sk06, plus léger</div>
+      <div class="warn">R46 à extraire en GLB séparé avant B</div>
+    </div>`;
+  } else if (tab === 3) {
+    p.className = 'info cols2';
+    p.innerHTML = `
+    <div class="card">
+      <h2>CIEL — citrus_orchard_road_puresky_1k</h2>
+      <div>Source: Poly Haven (CC0 — Jarod Guest)</div>
+      <div>Format: EXR 1K Pure Sky (pas de sol visible)</div>
+      <div>→ Voir si la lumière est chaude / levée de jour</div>
+      <div class="warn">Si trop neutre → télécharger Qwantani Dawn 2K</div>
+    </div>
+    <div class="card">
+      <h2>HDRIS DISPONIBLES</h2>
+      <div class="ok">citrus_orchard_road_puresky → à évaluer ici</div>
+      <div class="ok">subway_entrance_1k.exr → ambiance station</div>
+      <div class="ok">mosaic_tunnel_1k.exr → ambiance tunnel</div>
+      <div>Scène 4 (viaduc/aube) = citrus ou Qwantani Dawn</div>
+    </div>`;
+  }
+}
+updateInfo(0);
+</script>
+</body>
+</html>

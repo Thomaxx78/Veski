@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VESKI — Step C</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;background:#000;font-family:'Courier New',monospace;overflow-x:hidden}
+#canvas-wrap{position:fixed;top:0;left:0;width:100%;height:100svh;overflow:hidden}
+canvas{display:block;width:100%!important;height:100%!important}
+#scroll-driver{height:600vh}
+
+#hud{position:fixed;top:0;left:0;right:0;padding:10px 14px;pointer-events:none;z-index:10;
+  display:flex;justify-content:space-between;align-items:flex-start}
+#hud-left{color:#cc2222;font-size:11px;line-height:1.5;text-transform:uppercase;letter-spacing:.08em}
+#hud-left strong{font-size:12px;display:block}
+#hud-right{color:#cc2222;font-size:10px;text-align:right;line-height:1.6}
+#fps{position:fixed;bottom:12px;right:16px;color:#cc2222;font-size:10px;opacity:0;
+  transition:opacity .3s;z-index:10;pointer-events:none}
+#fps.visible{opacity:1}
+#loader{position:fixed;inset:0;background:#000;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;z-index:100;transition:opacity .6s}
+#loader.hidden{opacity:0;pointer-events:none}
+#loader-title{color:#cc2222;font-size:11px;letter-spacing:.2em;margin-bottom:16px;text-transform:uppercase}
+#loader-bar-wrap{width:200px;height:2px;background:#222}
+#loader-bar{height:100%;background:#cc2222;width:0%;transition:width .3s}
+#loader-text{color:#444;font-size:10px;margin-top:12px;letter-spacing:.1em}
+</style>
+</head>
+<body>
+<div id="scroll-driver">
+  <div id="canvas-wrap"><canvas id="c"></canvas></div>
+</div>
+<div id="hud">
+  <div id="hud-left">
+    <strong>▶ VESKI — STEP C</strong>
+    <span id="hud-model">chargement…</span>
+  </div>
+  <div id="hud-right">
+    <span id="hud-tris">— tri</span><br>
+    <span id="hud-mb">— MB</span>
+  </div>
+</div>
+<div id="fps">0 fps</div>
+<div id="loader">
+  <div id="loader-title">VESKI — ÉTAPE C</div>
+  <div id="loader-bar-wrap"><div id="loader-bar"></div></div>
+  <div id="loader-text">Initialisation…</div>
+</div>
+
+<script type="importmap">{"imports":{
+  "three":"https://unpkg.com/three@0.169.0/build/three.module.js",
+  "three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"
+}}</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader }         from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder }     from 'https://unpkg.com/meshoptimizer@0.21.0/meshopt_decoder.module.js';
+import { EffectComposer }     from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass }         from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass }    from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass }         from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass }         from 'three/addons/postprocessing/ShaderPass.js';
+import { EXRLoader }          from 'three/addons/loaders/EXRLoader.js';
+
+// ─── Modes ────────────────────────────────────────────────────────────────
+// ?debug=1 : éclairage neutre fort + métal/transparence neutralisés (inspection).
+// Effets (grain, bloom, brume, cônes de phare) coupés par défaut tant qu'on
+// travaille la base ; réactivables avec ?fx=1. Jamais actifs en debug.
+const _params = new URLSearchParams(location.search);
+const DEBUG = _params.has('debug');
+const FX    = _params.has('fx') && !DEBUG;   // grain/bloom/brume/cônes
+
+// ─── Device ────────────────────────────────────────────────────────────────
+const IS_MOBILE = window.innerWidth < 768;
+const TRAIN_URL = IS_MOBILE ? '/models/r46_train_mobile.glb' : '/models/r46_train_desktop.glb';
+
+// ─── Loader UI ─────────────────────────────────────────────────────────────
+const loaderEl = document.getElementById('loader');
+const barEl    = document.getElementById('loader-bar');
+const textEl   = document.getElementById('loader-text');
+function setLoad(pct, msg) { barEl.style.width=pct+'%'; if(msg) textEl.textContent=msg; }
+function hideLoader() { loaderEl.classList.add('hidden'); setTimeout(()=>loaderEl.remove(),700); }
+
+// ─── Renderer ──────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !IS_MOBILE, powerPreference:'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, IS_MOBILE ? 1.5 : 2));
+renderer.shadowMap.enabled = false;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = DEBUG ? 1.1 : 1.45;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+// ─── Scene ─────────────────────────────────────────────────────────────────
+const scene = new THREE.Scene();
+// Brume légère : fait fondre le fond du tube dans l'obscurité (plus de « trou noir »
+// à bord net). Couleur = fond, pour que l'extrémité se dissolve sans couture.
+const FOG_COL = 0x15120d;
+scene.fog = DEBUG ? null : new THREE.FogExp2(FOG_COL, IS_MOBILE ? 0.030 : 0.026);
+scene.background = new THREE.Color(DEBUG ? 0x303030 : FOG_COL);
+
+// ─── Reflets : HDRI mosaic_tunnel dans scene.environment (jamais en fond) ────
+// Donne à l'inox du R46 un vrai comportement métal, même à l'ombre.
+const pmrem = new THREE.PMREMGenerator(renderer);
+pmrem.compileEquirectangularShader();
+new EXRLoader().load('/mosaic_tunnel_1k.exr', (tex) => {
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  const env = pmrem.fromEquirectangular(tex).texture;
+  scene.environment = env;
+  scene.environmentIntensity = DEBUG ? 0.4 : 1.0;   // reflets discrets en debug
+  tex.dispose();
+  pmrem.dispose();
+});
+
+// ─── Camera ────────────────────────────────────────────────────────────────
+const camera = new THREE.PerspectiveCamera(55, 1, 0.3, 300);
+camera.position.set(30, 8, 20);
+
+function resize() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  composer?.setSize(w, h);
+}
+window.addEventListener('resize', resize);
+
+// ─── Track curve ────────────────────────────────────────────────────────────
+const SCALE = 0.80;
+const RAW_PTS = [
+  [0,0,0],[6,0,-4],[14,0,-12],[20,0,-24],[22,0,-36],
+  [20,0,-48],[14,0,-58],[6,0,-64],[0,0,-68],[-6,0,-70],
+];
+const TRACK_PTS = RAW_PTS.map(([x,y,z]) => new THREE.Vector3(x*SCALE,y*SCALE,z*SCALE));
+const trackCurve = new THREE.CatmullRomCurve3(TRACK_PTS, false, 'catmullrom', 0.5);
+
+// ─── Train group ─────────────────────────────────────────────────────────────
+const trainGroup = new THREE.Group();
+scene.add(trainGroup);
+let trainLoaded = false;
+let trainCar = null;   // gltf.scene, for screen-coverage measurement
+let trainHalfLen = 25; // updated after load
+let trainHalfZ = 2.05;  // updated after load (train half-width)
+// Local-space danger box for OBB collision test (set after train load)
+let trainLocalDanger = null;
+// World-space camera spline (built after train load in train-local coords)
+let camSpline = null;
+const TRAIN_T = 0.3;
+
+// Pre-compute train direction vectors for on-axis frontal shots
+const _TRAIN_POS = new THREE.Vector3();
+const TRAIN_FWD  = new THREE.Vector3();
+const TRAIN_RGHT = new THREE.Vector3();
+
+function placeTrainOnTrack() {
+  const pos = trackCurve.getPointAt(TRAIN_T);
+  const tan = trackCurve.getTangentAt(TRAIN_T).normalize();
+  trainGroup.position.set(pos.x, 0, pos.z);
+  trainGroup.rotation.y = Math.atan2(-tan.z, tan.x);
+  _TRAIN_POS.copy(pos);
+  TRAIN_FWD.copy(tan);
+  TRAIN_RGHT.set(-tan.z, 0, tan.x);
+}
+placeTrainOnTrack();
+
+
+// ─── Interior warm fill (children of train group) ─────────────────────────
+// Plusieurs foyers le long des 3 voitures (~50 m) : une seule lampe laisse les
+// extrémités noires.
+function buildInteriorLights(halfLen) {
+  for (let x = -halfLen * 0.75; x <= halfLen * 0.75 + 0.1; x += halfLen * 0.75) {
+    const il = new THREE.PointLight(0xffd8a0, 2.2, 22, 1.5);
+    il.position.set(x, 2.4, 0);
+    trainGroup.add(il);
+  }
+}
+
+// ─── Headlights built after model load (needs half-length) ────────────────
+// Plus de mesh de cône (disque gris / « mur lavé » quand la caméra entrait dedans).
+// Uniquement des spotlights serrés qui éclairent les rails et le sol devant le train.
+function buildHeadlights(halfLen) {
+  [-0.9, 0.9].forEach(zo => {
+    const hl = new THREE.SpotLight(0xfff2d8, 26, 60, Math.PI * 0.10, 0.4, 1.6);
+    hl.position.set(halfLen, 1.7, zo);
+    hl.target.position.set(halfLen + 30, 0.1, zo);  // visée vers le sol/rails devant
+    trainGroup.add(hl);
+    trainGroup.add(hl.target);
+  });
+}
+
+// ─── Ambient ───────────────────────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0x1a1008, 0.25));
+
+// ─── Debug : éclairage neutre fort pour inspecter géométrie + textures ───────
+if (DEBUG) {
+  scene.add(new THREE.AmbientLight(0xffffff, 1.4));
+  const dl1 = new THREE.DirectionalLight(0xffffff, 2.6);
+  dl1.position.set(30, 40, 25);
+  scene.add(dl1);
+  const dl2 = new THREE.DirectionalLight(0xffffff, 1.4);
+  dl2.position.set(-25, 20, -30);
+  scene.add(dl2);
+  const dl3 = new THREE.DirectionalLight(0xffffff, 1.0);
+  dl3.position.set(0, 10, 40);
+  scene.add(dl3);
+}
+
+// ─── Tunnel : construit DROIT le long de l'axe du train ──────────────────────
+// Le train est un corps rigide droit tangent à la voie en T=0.3. L'ancien tube
+// suivait la voie COURBE → train et caméra (droits en espace local) en sortaient.
+// On aligne donc le tunnel sur l'axe du train : tube droit, rayon 6 m, centré à
+// 3 m de haut. Tout (rails, lampes, niches) est posé le long de cet axe.
+const tLoader = new THREE.TextureLoader();
+const TUBE_R  = 6.0;    // rayon intérieur du tube
+const TUBE_CY = 3.0;    // hauteur de l'axe du tube
+
+// Position sur l'axe du train : avance s, latéral lat, hauteur up (monde)
+const _axv = new THREE.Vector3();
+function axisP(s, lat, up) {
+  return _axv.copy(_TRAIN_POS)
+    .addScaledVector(TRAIN_FWD, s)
+    .addScaledVector(TRAIN_RGHT, lat)
+    .setY(up).clone();
+}
+
+// Latéral de la paroi du tube à une hauteur monde y (distance à l'axe à hauteur TUBE_CY)
+function wallLat(y) { const d = TUBE_R*TUBE_R - (y-TUBE_CY)*(y-TUBE_CY); return d>0 ? Math.sqrt(d) : 0; }
+
+// Textures béton partagées (murs + sol)
+function concreteSet(repX, repY) {
+  const diff  = tLoader.load('/textures/concrete_wall_007_diff_1k.jpg');
+  const nor   = tLoader.load('/textures/concrete_wall_007_nor_gl_1k.jpg');
+  const rough = tLoader.load('/textures/concrete_wall_007_rough_1k.jpg');
+  [diff, nor, rough].forEach(t => { t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(repX, repY); });
+  return { diff, nor, rough };
+}
+
+// Ground (immédiat) — ballast texturé sombre
+scene.add((() => {
+  const g = concreteSet(60, 60);
+  const gnd = new THREE.Mesh(
+    new THREE.PlaneGeometry(500, 500),
+    new THREE.MeshStandardMaterial({
+      map:g.diff, normalMap:g.nor, roughnessMap:g.rough,
+      color:0x2a2620, roughness:1.0, metalness:0.0, envMapIntensity:0.3,
+    })
+  );
+  gnd.rotation.x = -Math.PI/2; gnd.position.y = -0.05;
+  return gnd;
+})());
+
+// Lampes & décor posés après chargement (besoin de halfLen pour la longueur)
+function buildEnvironment(halfLen) {
+  const sRear  = -(halfLen + 12);
+  const sFront =  (halfLen + 28);   // doit dépasser la caméra frontale (hl+17)
+  const len    = sFront - sRear;
+
+  // ── Tube droit : béton sale et sombre, assombri par zones (suie/coulures) ──
+  const tubeCurve = new THREE.LineCurve3(axisP(sRear, 0, TUBE_CY), axisP(sFront, 0, TUBE_CY));
+  // Tuiles ~3 m dans les deux sens : repeat.x = le long du tunnel, repeat.y = circonférence.
+  // (avant: 4 répétitions sur ~38 m de tour → texture étirée en stries)
+  const circ = 2 * Math.PI * TUBE_R;
+  const w = concreteSet(Math.round(len / 3), Math.round(circ / 3));
+  const tubeGeo = new THREE.TubeGeometry(tubeCurve, 160, TUBE_R, 20, false);
+  // Couleurs par sommet : plus sombre en bas (crasse) + variation longitudinale (zones)
+  const pos = tubeGeo.attributes.position;
+  const col = new Float32Array(pos.count * 3);
+  const tmp = new THREE.Vector3(), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    tmp.fromBufferAttribute(pos, i);
+    const s = tmp.clone().sub(_TRAIN_POS).dot(TRAIN_FWD);        // position le long du tunnel
+    const yUp = THREE.MathUtils.clamp((tmp.y) / (TUBE_CY + TUBE_R), 0, 1);
+    const dirt = 0.35 + 0.65 * Math.pow(yUp, 0.8);               // bas sombre, haut clair
+    const zone = 0.78 + 0.22 * Math.sin(s * 0.18) * Math.cos(s * 0.07); // taches de suie
+    const soot = 0.85 + 0.15 * Math.sin(s * 1.9 + tmp.y * 3.0);  // coulures verticales fines
+    const v = THREE.MathUtils.clamp(dirt * zone * soot, 0.12, 1);
+    c.setRGB(v, v*0.97, v*0.9); c.toArray(col, i*3);
+  }
+  tubeGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const tube = new THREE.Mesh(tubeGeo, new THREE.MeshStandardMaterial({
+    map:w.diff, normalMap:w.nor, roughnessMap:w.rough, vertexColors:true,
+    roughness:1.0, metalness:0.0, side:THREE.BackSide, color:0x6d665b, envMapIntensity:0.35,
+  }));
+  scene.add(tube);
+
+  // ── Ballast texturé sous et autour de la voie ─────────────────────────────
+  // Bande de gravier le long de la voie, un peu surélevée, où s'enfoncent les traverses.
+  {
+    const bg = concreteSet(Math.round(len / 1.5), 2);   // gravier fin, répété en longueur
+    const ballast = new THREE.Mesh(
+      new THREE.BoxGeometry(len, 0.14, 3.6),
+      new THREE.MeshStandardMaterial({ map:bg.diff, normalMap:bg.nor, roughnessMap:bg.rough,
+        color:0x1d1a15, roughness:1.0, metalness:0.0, envMapIntensity:0.25 })
+    );
+    ballast.position.copy(axisP((sRear + sFront) / 2, 0, 0.02));
+    ballast.quaternion.setFromUnitVectors(new THREE.Vector3(1,0,0), TRAIN_FWD);
+    scene.add(ballast);
+  }
+
+  // ── Traverses : uniquement sous les rails, enfoncées dans le ballast ──────
+  const tieMat = new THREE.MeshStandardMaterial({ color:0x19150f, roughness:1.0 });
+  for (let s = sRear; s < sFront; s += 0.65) {
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.1, 2.9), tieMat);
+    tie.position.copy(axisP(s, 0, 0.05));
+    tie.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1), TRAIN_RGHT);
+    scene.add(tie);
+  }
+
+  // ── Rails : acier poli brillant sur le dessus (posés sur les traverses) ────
+  const railMat = new THREE.MeshStandardMaterial({ color:0xb8b2a4, roughness:0.16, metalness:1.0, envMapIntensity:2.2 });
+  [-1.08, 1.08].forEach(lat => {
+    const r = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.LineCurve3(axisP(sRear,lat,0.11), axisP(sFront,lat,0.11)), 2, 0.07, 8, false),
+      railMat
+    );
+    scene.add(r);
+  });
+
+  // ── Lampes des deux côtés, espacées, support encastré à la paroi ──────────
+  // Toutes les lampes ont un bulbe émissif (coût nul) ; seules les lampes paires
+  // projettent une vraie PointLight, en alternant les côtés → éclairage des deux
+  // bords sans faire exploser le nombre de lumières dynamiques (perf).
+  const lampMat = new THREE.MeshStandardMaterial({ color:0x15130e, roughness:0.9, metalness:0.3 });
+  const bulbMat = new THREE.MeshStandardMaterial({ color:0xffeedd, emissive:0xffddaa, emissiveIntensity:3.0, roughness:0.5 });
+  const LAMP_GAP = 7;
+  let li = 0;
+  for (let s = sRear + 4; s < sFront; s += LAMP_GAP, li++) {
+    const litSide = (li % 2) ? 1 : -1;   // côté éclairé, alterné une position sur deux
+    [-1, 1].forEach(side => {
+      const yTop = TUBE_CY + 1.6;
+      const wl = wallLat(yTop) * side;
+      const br = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.5, 0.18), lampMat);
+      br.position.copy(axisP(s, wl - side*0.18, yTop + 0.3));
+      scene.add(br);
+      const pLight = axisP(s, wl - side*0.5, yTop);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), bulbMat);
+      bulb.position.copy(pLight); scene.add(bulb);
+      // Une vraie PointLight seulement une position sur deux, du côté alterné
+      if (li % 2 === 0 && side === litSide) {
+        const pt = new THREE.PointLight(0xffe0b0, 8.0, 26, 2.0);
+        pt.position.copy(pLight); scene.add(pt);
+      }
+    });
+  }
+
+  // ── Lumière froide discrète depuis le fond (détache la silhouette) ─────────
+  const back = new THREE.DirectionalLight(0x6f8cc0, 1.3);
+  back.position.copy(axisP(sRear - 4, 0, TUBE_CY + 1.5));
+  back.target.position.copy(axisP(halfLen * 0.4, 0, 1.6));
+  scene.add(back, back.target);
+
+  // ── Niches = vraies cavités creusées dans la paroi ────────────────────────
+  // Boîte CREUSE (BackSide) : on ne voit que ses faces intérieures sombres. Son
+  // ouverture est 0,1 m en deçà de la paroi, son corps s'enfonce de 0,55 m dans
+  // le mur → lit comme un trou en profondeur, pas une dalle posée.
+  const DEPTH = 0.55;
+  const nicheMat = new THREE.MeshStandardMaterial({ color:0x070706, roughness:1.0, metalness:0.0, side:THREE.BackSide });
+  const frameMat = new THREE.MeshStandardMaterial({ color:0x2b2720, roughness:1.0 });
+  for (let i = 0; i < 6; i++) {
+    const s  = sRear + len * (i + 0.5) / 6;
+    const side = i % 2 ? 1 : -1;
+    const wl = wallLat(1.5);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), TRAIN_RGHT.clone().multiplyScalar(side));
+    // Cavité : centre poussé vers l'extérieur ; bouche à wl-0.1, fond à wl+0.45
+    const cavity = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.6, DEPTH), nicheMat);
+    cavity.position.copy(axisP(s, side * (wl + DEPTH/2 - 0.1), 1.5));
+    cavity.quaternion.copy(q);
+    scene.add(cavity);
+    // Encadrement fin autour de la bouche
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.74, 0.06), frameMat);
+    frame.position.copy(axisP(s, side * (wl - 0.03), 1.5));
+    frame.quaternion.copy(q);
+    scene.add(frame);
+  }
+
+  // ── Câbles & tuyaux le long des murs (2 niveaux) + conduite plafond ───────
+  const pipeMat  = new THREE.MeshStandardMaterial({ color:0x7a7266, roughness:0.6, metalness:0.5, envMapIntensity:1.0 });
+  const cableMat = new THREE.MeshStandardMaterial({ color:0x141210, roughness:0.9, metalness:0.1 });
+  [-1, 1].forEach(side => {
+    [{y:2.3, m:cableMat, r:0.05}, {y:2.6, m:cableMat, r:0.04}, {y:TUBE_CY+1.9, m:pipeMat, r:0.09}].forEach(c => {
+      const wl = wallLat(c.y) * side - side*0.12;
+      const t = new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.LineCurve3(axisP(sRear, wl, c.y), axisP(sFront, wl, c.y)), 2, c.r, 6, false),
+        c.m
+      );
+      scene.add(t);
+    });
+  });
+  const pipeTop = new THREE.Mesh(
+    new THREE.TubeGeometry(new THREE.LineCurve3(axisP(sRear, 1.8, TUBE_CY+2.9), axisP(sFront, 1.8, TUBE_CY+2.9)), 2, 0.1, 6, false),
+    pipeMat
+  );
+  scene.add(pipeTop);
+
+  // ── Flaques : zones sombres à roughness basse qui reflètent les lampes ────
+  // Pas de disques bleus : eau = diélectrique sombre très lisse, les reflets
+  // viennent de l'environnement et des bulbes émissifs au-dessus.
+  const pudMat = new THREE.MeshStandardMaterial({
+    color:0x0a0b0c, roughness:0.05, metalness:0.1, envMapIntensity:2.6,
+    transparent:true, opacity:0.9, polygonOffset:true, polygonOffsetFactor:-2,
+  });
+  for (let i = 0; i < 12; i++) {
+    const s = sRear + len * (i + 0.4) / 12;
+    const latOff = (((i * 37) % 100) / 100 - 0.5) * 3.0;
+    // Flaque irrégulière aplatie, posée au ras du ballast
+    const pud = new THREE.Mesh(new THREE.CircleGeometry(0.5 + ((i*53)%100)/100 * 1.0, 16), pudMat);
+    pud.rotation.x = -Math.PI/2;
+    pud.scale.set(1, 1 + ((i*29)%100)/100 * 0.8, 1);   // ovales variés
+    pud.position.copy(axisP(s, latOff, 0.11));
+    scene.add(pud);
+  }
+}
+
+// ─── Post-processing (point 7) ───────────────────────────────────────────────
+// Ordre : rendu → bloom (seuil haut = lampes/feux seulement) → sRGB → grain.
+// Le grain est ajouté APRÈS l'OutputPass, donc après la conversion sRGB.
+let composer;
+{
+  composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+
+  // Bloom discret : seuil 0.9 → seuls les pixels très lumineux (bulbes émissifs,
+  // hotspots des phares) débordent ; murs et train restent nets.
+  if (!DEBUG) composer.addPass(new UnrealBloomPass(
+    new THREE.Vector2(canvas.clientWidth, canvas.clientHeight),
+    IS_MOBILE ? 0.35 : 0.45,   // strength
+    0.4,                        // radius
+    0.9                         // threshold (haut → lampes/feux uniquement)
+  ));
+
+  // sRGB + tone mapping
+  composer.addPass(new OutputPass());
+
+  // Grain très faible APRÈS sRGB : ±2.5/255 ≈ 0.0098 en espace [0,1].
+  const GrainShader = {
+    uniforms: { tDiffuse:{value:null}, time:{value:0}, strength:{value: 2.5/255} },
+    vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;uniform float time;uniform float strength;
+      varying vec2 vUv;
+      float rand(vec2 c){return fract(sin(dot(c,vec2(12.9898,78.233)))*43758.5453);}
+      void main(){
+        vec4 c=texture2D(tDiffuse,vUv);
+        c.rgb += ( rand(vUv+mod(time,100.))*2.-1. )*strength;   // déjà en sRGB
+        gl_FragColor=c;
+      }`
+  };
+  if (!DEBUG) {
+    const grain = new ShaderPass(GrainShader);
+    composer.addPass(grain);
+    composer._grain = grain;
+  }
+}
+resize();
+
+// ─── Train loading ─────────────────────────────────────────────────────────
+setLoad(10, 'Chargement train…');
+await MeshoptDecoder.ready;
+const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
+
+loader.load(TRAIN_URL, gltf => {
+  const car = gltf.scene;
+  car.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(car);
+  const size = box.getSize(new THREE.Vector3());
+  car.position.set(-(box.min.x+box.max.x)/2, -box.min.y, -(box.min.z+box.max.z)/2);
+
+  // Matière verre dédiée : les vitres partagent les matières du corps (LateralTren,
+  // PuertasLaterales…), donc on les repère par NOM DE MESH et on leur donne cette
+  // matière transparente. L'intérieur chaud se voit alors à travers les fenêtres.
+  const glassMat = new THREE.MeshStandardMaterial({
+    color:0x0e1316, metalness:0.0, roughness:0.07,
+    transparent:true, opacity:0.28, envMapIntensity:1.7,
+    side:THREE.DoubleSide, depthWrite:false,
+  });
+  // Panneau = vitre si le nom contient cristal/ventana/window… mais PAS cadre,
+  // caoutchouc, support, poignée, capot, console (ceux-là restent opaques).
+  const GLASS_RE = /cristal|ventana|window|glass|vitre/;
+  const NOTGLASS_RE = /marco|goma|soporte|apoya|frame|handle|cover|rubber|console|speedindicator/;
+
+  car.traverse(o => {
+    if(!o.isMesh) return;
+    o.frustumCulled = false;
+    const meshName = (o.name || '').toLowerCase();
+    if (!DEBUG && GLASS_RE.test(meshName) && !NOTGLASS_RE.test(meshName)) {
+      o.material = glassMat;   // vitre transparente
+      return;
+    }
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    mats.forEach(m => {
+      if (!m) return;
+      // Réparation permanente : panneaux de carrosserie en acier flaggés BLEND à tort
+      // (ni alphaMap ni transparence réelle) → opaques. Sinon la caisse est invisible.
+      const name = (m.name || '').toLowerCase();
+      const isGlass = name.includes('black');  // "Black" = verre frontal teinté
+      if (m.transparent && !m.alphaMap && !isGlass) {
+        m.transparent = false;
+        m.depthWrite  = true;
+        m.opacity     = 1;
+      }
+      if (DEBUG) {
+        // Inspection : on neutralise métal + transparence + emissive pour lire
+        // la géométrie et l'albédo sous lumière neutre. DoubleSide révèle les
+        // faces manquantes / inversées.
+        m.transparent = false;
+        m.depthWrite  = true;
+        m.opacity     = 1;
+        m.metalness   = 0.1;
+        m.roughness   = 0.85;
+        if (m.emissive) m.emissive.setScalar(0);
+        m.emissiveIntensity = 0;
+        m.side = THREE.DoubleSide;
+      } else if (!isGlass && !name.includes('interior') && !name.includes('interiores') && !name.includes('asientos')) {
+        // BLOC A — inox brossé : panneaux extérieurs acier. roughness basse +
+        // reflets env renforcés → « acier brossé » plutôt que « métal peint ».
+        if (m.isMeshStandardMaterial) {
+          m.metalness        = 1.0;
+          m.roughness        = 0.30;
+          m.envMapIntensity  = 2.0;
+        }
+      }
+      m.needsUpdate = true;
+    });
+  });
+  trainGroup.add(car);
+  trainCar = car;
+  car.traverse(o => { if (o.isMesh) o.layers.enable(1); });  // layer 1 = masque couverture
+  trainLoaded = true;
+  trainHalfLen = size.x / 2;
+  trainHalfZ   = size.z / 2;
+  buildHeadlights(trainHalfLen);
+  buildInteriorLights(trainHalfLen);
+  buildEnvironment(trainHalfLen);
+  // Build OBB danger zone in trainGroup local space (analytically from known size)
+  //   X: front danger = halfLen+4m, all other faces = +0.6m
+  const hl = size.x / 2, hz = size.z / 2, fh = size.y;
+  trainLocalDanger = new THREE.Box3(
+    new THREE.Vector3(-hl - 0.6, -0.6, -hz - 0.6),
+    new THREE.Vector3( hl + 4.0,  fh + 0.6,  hz + 0.6)
+  );
+  // Build world-space camera spline from train-local control points
+  buildCameraSpline();
+  setTimeout(testCameraPath, 500);
+  document.getElementById('hud-tris').textContent = IS_MOBILE ? '144k tri · mobile' : '282k tri · desktop';
+  document.getElementById('hud-mb').textContent   = IS_MOBILE ? '5.1 MB' : '10 MB';
+  document.getElementById('hud-model').textContent = `R46 Alex Murias · tunnel edauretir · ${IS_MOBILE?'mobile':'desktop'}`;
+  setLoad(100, 'Prêt');
+  setTimeout(hideLoader, 400);
+}, xhr => {
+  if (xhr.total) setLoad(10 + 85*(xhr.loaded/xhr.total), `Train… ${Math.round(xhr.loaded/1e6)} MB`);
+}, err => { console.error('train load', err); setLoad(100,'Erreur'); setTimeout(hideLoader,1200); });
+
+// ─── World-space camera spline ────────────────────────────────────────────
+// Control points are defined in trainGroup local space, then converted to world
+// space after train is loaded. This guarantees OBB clearance by construction:
+//   - When inside train X range (|lx| < halfLen): lz ≥ 3.8m > dangZ (2.65m) ✓
+//   - Transition past nose at lx ≈ 29m: lz ≥ 3.5m > dangZ ✓
+//   - When lz < dangZ: lx > halfLen+4m (outside front danger zone) ✓
+function buildCameraSpline() {
+  const hl = trainHalfLen, hz = trainHalfZ;
+  const dz = hz + 0.6;                       // demi-largeur zone de danger (≈ 2.67m)
+  // Caméra rapprochée du flanc pour agrandir le train, tout en gardant
+  //   - hors danger : cz > dz (≈2.67)
+  //   - ≥ 1,5 m du mur : à h≈2.3, paroi à wallLat(2.3)≈5.96 → cz ≤ 4.46
+  const cz = IS_MOBILE ? hz + 1.3 : hz + 1.6;   // ≈ 3.36 / 3.66 : ~2.3m du mur ✓, > dz
+
+  // Points de contrôle en espace LOCAL train [X avant, Y, Z latéral].
+  // Front rapproché (fin à ~hl+5.5) : la face avant remplit presque l'écran.
+  // CRUCIAL anti-collision : Z reste = cz (> dz) tant que X < hl+4 (frontière danger).
+  // On ne glisse vers l'axe (Z↓) qu'une fois X > hl+4, où la boîte ne s'étend plus.
+  const local = IS_MOBILE ? [
+    new THREE.Vector3(-hl*0.45, 2.6, cz),
+    new THREE.Vector3(-hl*0.05, 2.6, cz),
+    new THREE.Vector3( hl*0.4,  2.6, cz),
+    new THREE.Vector3( hl*0.85, 2.5, cz),
+    new THREE.Vector3( hl+1.2,  2.5, cz),     // dépasse le nez, LARGE
+    new THREE.Vector3( hl+4.6,  2.4, cz),     // ANCRE : X>hl+4 atteint, toujours LARGE
+    new THREE.Vector3( hl+6.8,  2.3, cz*0.4), // glisse vers l'axe (X>hl+4 ✓)
+    new THREE.Vector3( hl+5.4,  2.2, 0.0),    // plein axe, proche
+    new THREE.Vector3( hl+4.6,  2.1, 0.0),    // fin : face avant plein cadre (X>hl+4 ✓)
+  ] : [
+    new THREE.Vector3(-hl*0.55, 2.6, cz),
+    new THREE.Vector3(-hl*0.15, 2.6, cz),
+    new THREE.Vector3( hl*0.35, 2.6, cz),
+    new THREE.Vector3( hl*0.8,  2.5, cz),
+    new THREE.Vector3( hl+1.2,  2.5, cz),     // dépasse le nez, LARGE
+    new THREE.Vector3( hl+4.6,  2.4, cz),     // ANCRE : X>hl+4 atteint, toujours LARGE
+    new THREE.Vector3( hl+7.5,  2.3, cz*0.4), // glisse vers l'axe (X>hl+4 ✓)
+    new THREE.Vector3( hl+5.6,  2.2, 0.0),    // plein axe, proche
+    new THREE.Vector3( hl+4.7,  2.1, 0.0),    // fin : face avant presque plein cadre (X>hl+4 ✓)
+  ];
+
+  const world = local.map(lp => trainGroup.localToWorld(lp.clone()));
+  camSpline = new THREE.CatmullRomCurve3(world, false, 'catmullrom', 0.5);
+  console.log(`[SPLINE] built ${world.length} points, hl=${hl.toFixed(1)} hz=${hz.toFixed(2)} camZ=${cz.toFixed(2)}`);
+}
+
+// Train's front in world space — updated after load
+const trainFrontWorld = new THREE.Vector3(0, 2.5, 0);
+let frontParamComputed = false;
+
+// Helper: build a world-space camera position on the tube wall
+const _tan = new THREE.Vector3(), _right = new THREE.Vector3(), _camPos = new THREE.Vector3();
+function trackCamPos(trackT, rightM, upM) {
+  const t = Math.max(0.001, Math.min(0.999, trackT));
+  const p   = trackCurve.getPointAt(t);
+  const tan = trackCurve.getTangentAt(t);
+  _right.set(-tan.z, 0, tan.x).normalize();
+  return _camPos.set(
+    p.x + _right.x * rightM,
+    p.y + upM,
+    p.z + _right.z * rightM
+  ).clone();
+}
+
+// ─── Camera path auto-test (runs once after train load) ──────────────────
+// Samples camSpline at 200 positions, transforms each to train-local space,
+// tests against the OBB danger box. All should be outside.
+function testCameraPath() {
+  if (!trainLocalDanger || !camSpline) { console.log('[CAM-TEST] not ready'); return; }
+  const invWorld = new THREE.Matrix4().copy(trainGroup.matrixWorld).invert();
+  const tmpV = new THREE.Vector3();
+  let bad = 0;
+  for (let i = 0; i <= 200; i++) {
+    const st = i / 200;
+    const wp = camSpline.getPointAt(Math.min(0.9999, st));
+    tmpV.copy(wp).applyMatrix4(invWorld);
+    if (trainLocalDanger.containsPoint(tmpV)) {
+      if (bad < 5) console.log(`[VIO] scroll=${st.toFixed(3)} lx=${tmpV.x.toFixed(1)} lz=${tmpV.z.toFixed(1)}`);
+      bad++;
+    }
+  }
+  console.log(`[CAM-TEST] ${bad===0?'✓ 0 violations':'✗ '+bad+' violations'} / 200`);
+
+  // ── Tube-containment diagnostic ─────────────────────────────────────────
+  // Radial distance of each camera position to the STRAIGHT tube axis
+  // (_TRAIN_POS + s·TRAIN_FWD at height TUBE_CY). Tube inner radius = 6.
+  const axPt = new THREE.Vector3(), _tmpDiag = new THREE.Vector3();
+  let outside = 0, maxR = 0;
+  for (let i = 0; i <= 200; i++) {
+    const st = i / 200;
+    const wp = camSpline.getPointAt(Math.min(0.9999, st));
+    const s  = _tmpDiag.copy(wp).sub(_TRAIN_POS).dot(TRAIN_FWD);
+    axPt.copy(_TRAIN_POS).addScaledVector(TRAIN_FWD, s).setY(TUBE_CY);
+    const best = wp.distanceTo(axPt);
+    if (best > maxR) maxR = best;
+    if (best > TUBE_R - 0.4) { outside++; if (outside<=4) console.log(`[OUT] scroll=${st.toFixed(3)} radial=${best.toFixed(2)}`); }
+  }
+  console.log(`[TUBE] ${outside===0?'✓ all inside':'✗ '+outside+' near/outside wall'} / 200 · maxRadial=${maxR.toFixed(2)} (tubeR=${TUBE_R})`);
+  console.log(`[DIAG] trainHalfLen=${trainHalfLen.toFixed(2)} trainHalfZ=${trainHalfZ.toFixed(2)} trackLen=${trackCurve.getLength().toFixed(1)}`);
+}
+
+// ─── Mesure de cadrage : part de l'écran occupée par le train ───────────────
+// Couverture RÉELLE en pixels : on rend le train seul (masque blanc sur fond noir,
+// tout le décor masqué) dans une cible basse résolution, puis on compte les pixels.
+// Renvoie { area, w, h } = fractions [0..1] d'aire remplie, largeur et hauteur du
+// masque. Bien plus fiable que la bbox (qui gonflait avec les 50 m de longueur).
+const _maskRT = new THREE.WebGLRenderTarget(256, 160);
+const _maskMat = new THREE.MeshBasicMaterial({ color:0xffffff });
+function _isInTrain(o){ for(let p=o; p; p=p.parent) if(p===trainCar) return true; return false; }
+window.__trainCoverage = function () {
+  if (!trainCar) return null;
+  const W = 256, H = Math.max(1, Math.round(W * canvas.clientHeight / canvas.clientWidth));
+  if (_maskRT.height !== H) _maskRT.setSize(W, H);
+  // Ne rendre QUE le train via le layer 1 (fiable, pas de bascule de visibilité)
+  const pBg = scene.background, pFog = scene.fog, pOv = scene.overrideMaterial;
+  scene.background = null; scene.fog = null; scene.overrideMaterial = _maskMat;
+  camera.layers.set(1);
+  renderer.setRenderTarget(_maskRT);
+  renderer.setClearColor(0x000000, 1); renderer.clear();
+  renderer.render(scene, camera);
+  const buf = new Uint8Array(W * H * 4);
+  renderer.readRenderTargetPixels(_maskRT, 0, 0, W, H, buf);
+  renderer.setRenderTarget(null);
+  camera.layers.set(0);
+  scene.background = pBg; scene.fog = pFog; scene.overrideMaterial = pOv;
+  let n = 0, minx = W, maxx = -1, miny = H, maxy = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (buf[(y*W+x)*4] > 20) { n++; if(x<minx)minx=x; if(x>maxx)maxx=x; if(y<miny)miny=y; if(y>maxy)maxy=y; }
+  }
+  if (n === 0) return { area:0, w:0, h:0, onscreen:false };
+  return {
+    area: n / (W*H),
+    w: (maxx - minx + 1) / W,
+    h: (maxy - miny + 1) / H,
+    onscreen: true,
+  };
+};
+
+// ─── Mesure d'échelle : carrosserie seule (panneaux latéraux) ───────────────
+// Renvoie la bbox pleine et la bbox des flancs (= largeur carrosserie, sans
+// éléments intérieurs/avant), en mètres monde, + l'échelle appliquée au train.
+window.__measureBody = function () {
+  if (!trainCar) return null;
+  // Mesure en espace LOCAL : on annule rotation+scale du trainGroup le temps du calcul
+  const rotY = trainGroup.rotation.y, sc = trainGroup.scale.clone();
+  trainGroup.rotation.y = 0; trainGroup.scale.set(1,1,1);
+  trainGroup.updateMatrixWorld(true);
+  const full = new THREE.Box3().setFromObject(trainCar);
+  const SIDE = /lateraltren|puertaslaterales|bajosexteriorestren/;
+  const body = new THREE.Box3(); let n = 0;
+  trainCar.traverse(o => {
+    if (!o.isMesh) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    if (mats.some(m => m && SIDE.test((m.name||'').toLowerCase()))) { body.expandByObject(o); n++; }
+  });
+  trainGroup.rotation.y = rotY; trainGroup.scale.copy(sc); trainGroup.updateMatrixWorld(true);
+  const fs = full.getSize(new THREE.Vector3());
+  const bs = n ? body.getSize(new THREE.Vector3()) : fs;
+  // axe longueur = x, largeur = z, hauteur = y (repère local train)
+  return {
+    fullL:+fs.x.toFixed(3), fullH:+fs.y.toFixed(3), fullW:+fs.z.toFixed(3),
+    bodyL:+bs.x.toFixed(3), bodyH:+bs.y.toFixed(3), bodyW:+bs.z.toFixed(3),
+    sideMeshes:n, scale:sc.x,
+  };
+};
+
+// ─── Contrôle qualité (point 7) : stats de l'image finale ───────────────────
+// Lit le framebuffer après un rendu composer. Renvoie :
+//   blackFrac = fraction de pixels quasi noirs (luma < 10) → doit être < 1/3
+//   darkStd   = écart-type (0..255) du patch 32×32 le plus sombre → doit être < 4
+window.__frameStats = function () {
+  composer.render();                       // frame fraîche dans le back-buffer
+  const gl = renderer.getContext();
+  const W = renderer.domElement.width, H = renderer.domElement.height;
+  const buf = new Uint8Array(W * H * 4);
+  gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  const luma = (i) => 0.2126*buf[i*4] + 0.7152*buf[i*4+1] + 0.0722*buf[i*4+2];
+  let black = 0;
+  for (let i = 0; i < W*H; i++) if (luma(i) < 10) black++;
+  // Parcourt les patches 32×32. On retient :
+  //  - darkest : le patch au luma moyen le plus bas (+ son σ)
+  //  - flat    : le patch SOMBRE (µ<45) le plus UNI (σ minimal) = « zone sombre unie »
+  const P = 32;
+  let darkMean = 1e9, darkStd = 0, flatStd = 1e9, flatMean = 0;
+  for (let gy = 0; gy + P <= H; gy += P) for (let gx = 0; gx + P <= W; gx += P) {
+    let sum = 0, sum2 = 0;
+    for (let y = 0; y < P; y++) for (let x = 0; x < P; x++) {
+      const l = luma((gy+y)*W + (gx+x)); sum += l; sum2 += l*l;
+    }
+    const m = sum/(P*P), std = Math.sqrt(Math.max(0, sum2/(P*P) - m*m));
+    if (m < darkMean) { darkMean = m; darkStd = std; }
+    if (m < 45 && std < flatStd) { flatStd = std; flatMean = m; }
+  }
+  if (flatStd === 1e9) { flatStd = darkStd; flatMean = darkMean; }  // aucun patch sombre
+  return { blackFrac: black/(W*H), darkMean, darkStd, flatStd, flatMean, W, H };
+};
+
+// ─── Scroll ────────────────────────────────────────────────────────────────
+let scrollT = 0, targetScrollT = 0;
+window.addEventListener('scroll', () => {
+  const h = document.getElementById('scroll-driver').getBoundingClientRect().height - window.innerHeight;
+  targetScrollT = h > 0 ? Math.max(0, Math.min(1, window.scrollY / h)) : 0;
+}, {passive:true});
+
+// ─── FPS ───────────────────────────────────────────────────────────────────
+const fpsEl = document.getElementById('fps');
+let fpsVisible=false, fpsTaps=0, tapTimer, fpsLast=performance.now(), fpsCt=0;
+function toggleFps(){fpsVisible=!fpsVisible;fpsEl.classList.toggle('visible',fpsVisible);}
+document.addEventListener('keydown',e=>{if(e.key==='f'||e.key==='F')toggleFps();});
+document.addEventListener('touchend',()=>{fpsTaps++;clearTimeout(tapTimer);tapTimer=setTimeout(()=>{if(fpsTaps>=2)toggleFps();fpsTaps=0;},400);});
+
+// ─── Animate ───────────────────────────────────────────────────────────────
+let last = performance.now(), breathT = 0;
+const L = THREE.MathUtils.lerp;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt  = Math.min((now - last) / 1000, 0.05);
+  last = now;
+
+  scrollT += (targetScrollT - scrollT) * Math.min(1, dt * 5.5);
+  const st = Math.max(0, Math.min(1, scrollT));
+
+  // Update train front world position each frame (train is static, but wait for load)
+  if (trainLoaded) {
+    trainGroup.localToWorld(trainFrontWorld.set(trainHalfLen, 1.7, 0));
+  }
+
+  // ── Camera position from world-space spline ────────────────────────────
+  if (!camSpline) { composer.render(); return; }  // wait for train load
+  const splineSt = Math.min(0.9999, st);
+  const eyePos = camSpline.getPointAt(splineSt);
+
+  breathT += dt * 0.4;
+  eyePos.x += Math.sin(breathT * 1.3) * 0.015;
+  eyePos.y += Math.sin(breathT * 0.9) * 0.010;
+
+  camera.position.copy(eyePos);
+
+  // Look-at : vise un point du train ~12 m DEVANT la caméra (borné au nez). De côté,
+  // le train occupe une bonne part du cadre tout en laissant voir le tunnel. En phase
+  // frontale, on remonte la cible (1.7 → 2.6) pour CENTRER la face avant et chasser le
+  // sol du bas → la face remplit presque l'écran à 100 %.
+  const _cl = trainGroup.worldToLocal(eyePos.clone());
+  const _tx = Math.max(-trainHalfLen, Math.min(trainHalfLen, _cl.x + 12));
+  const _fr = Math.max(0, Math.min(1, (st - 0.80) / 0.20));   // 0 avant 0.80 → 1 à 1.0
+  const _ly = 1.7 + _fr * _fr * (3 - 2 * _fr) * 0.9;          // 1.7 → 2.6 (smoothstep)
+  camera.lookAt(trainGroup.localToWorld(new THREE.Vector3(_tx, _ly, 0)));
+
+  // Expo : fort retrait en phase frontale (vue on-axis = couloir de lampes cumulé)
+  const lx = Math.max(0, Math.min(1, (st - 0.55) / 0.23));
+  const lBlend = lx * lx * (3 - 2 * lx);
+  if (!DEBUG) renderer.toneMappingExposure = 1.45 - lBlend * 0.62;
+
+  if (composer._grain) composer._grain.uniforms.time.value = now * 0.001;
+
+  fpsCt++;
+  if (now - fpsLast > 500) {
+    fpsEl.textContent = Math.round(fpsCt*1000/(now-fpsLast)) + ' fps';
+    fpsCt = 0; fpsLast = now;
+  }
+
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

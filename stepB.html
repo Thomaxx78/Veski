@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VESKI — Step B</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#0A0908; color:#E9E4D8; font-family:monospace; overflow:hidden; height:100vh; }
+
+#canvas { display:block; width:100%; height:100vh; }
+
+/* HUD */
+#hud {
+  position:fixed; top:0; left:0; right:0;
+  display:flex; justify-content:space-between; align-items:flex-start;
+  padding:12px 16px; pointer-events:none; z-index:10;
+}
+#hud-left { font-size:11px; line-height:1.7; letter-spacing:.05em; }
+#hud-right { font-size:11px; text-align:right; line-height:1.7; opacity:.6; }
+
+#views {
+  position:fixed; bottom:16px; left:50%; transform:translateX(-50%);
+  display:flex; gap:8px; z-index:10;
+}
+.vbtn {
+  padding:6px 12px; background:rgba(10,9,8,.7); border:1px solid rgba(233,228,216,.2);
+  color:#E9E4D8; font:600 10px monospace; letter-spacing:.1em; cursor:pointer;
+  text-transform:uppercase; transition:all 150ms;
+}
+.vbtn:hover, .vbtn.active { background:#D92B2B; border-color:#D92B2B; color:#fff; }
+
+#scroll-hint {
+  position:fixed; bottom:60px; right:16px; font-size:10px; opacity:.4; letter-spacing:.1em;
+  z-index:10; writing-mode:vertical-rl; text-transform:uppercase;
+}
+
+#loader {
+  position:fixed; inset:0; background:#0A0908; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:16px; z-index:100;
+}
+#loader-bar-wrap { width:300px; height:2px; background:rgba(233,228,216,.15); }
+#loader-bar { height:100%; background:#D92B2B; width:0; transition:width 200ms; }
+#loader-label { font-size:11px; letter-spacing:.1em; opacity:.6; }
+
+/* scale debug overlay */
+#scale-overlay {
+  position:fixed; bottom:60px; left:16px; font-size:10px; opacity:.5;
+  line-height:1.6; z-index:10; display:none;
+}
+
+#info-bar {
+  position:fixed; top:12px; left:50%; transform:translateX(-50%);
+  font-size:10px; letter-spacing:.12em; color:#D92B2B; z-index:10;
+  opacity:0; transition:opacity 400ms;
+}
+</style>
+</head>
+<body>
+
+<div id="loader">
+  <div style="color:#D92B2B;font:700 14px monospace;letter-spacing:.2em;">VESKI — ÉTAPE B</div>
+  <div id="loader-bar-wrap"><div id="loader-bar"></div></div>
+  <div id="loader-label">Chargement train…</div>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<div id="hud">
+  <div id="hud-left">
+    <div style="color:#D92B2B;font-weight:700;letter-spacing:.15em;">▸ VESKI STEP B</div>
+    <div id="hud-status">R46 Alex Murias — 3 voitures</div>
+    <div id="hud-scroll" style="opacity:.4">Scroll pour déplacer le train</div>
+  </div>
+  <div id="hud-right">
+    <div>229 k tri · scale 1.0 m/unit</div>
+    <div id="hud-fps">— fps</div>
+  </div>
+</div>
+
+<div id="views">
+  <button class="vbtn active" data-v="0">① Quai 3/4</button>
+  <button class="vbtn"        data-v="1">② Roues</button>
+  <button class="vbtn"        data-v="2">③ Plancher</button>
+  <button class="vbtn"        data-v="3">④ Virage</button>
+  <button class="vbtn"        data-v="4">⑤ Station</button>
+</div>
+
+<div id="scroll-hint">scroll</div>
+<div id="info-bar" id="info-bar"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader }    from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EXRLoader }     from 'three/addons/loaders/EXRLoader.js';
+import { MeshoptDecoder } from 'https://unpkg.com/meshoptimizer@0.21.0/meshopt_decoder.module.js';
+
+// ── Renderer ─────────────────────────────────────────────────────────────────
+const canvas   = document.getElementById('canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled  = true;
+renderer.shadowMap.type     = THREE.PCFSoftShadowMap;
+renderer.toneMapping        = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.4;
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 1000);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping    = true;
+controls.dampingFactor    = 0.06;
+controls.minDistance      = 1;
+controls.maxDistance      = 300;
+
+// ── Track curve (100m, 25m radius bend in middle) ──────────────────────────
+const TRACK_RADIUS = 60;
+const TRACK_STRAIGHT = 40;  // straight sections at each end
+const TRACK_TOTAL_ARC = Math.PI / 4; // 45° curve
+const CURVE_CENTER = new THREE.Vector3(TRACK_RADIUS, 0, 20);
+
+function trackPositionAtT(t) {
+  // t: 0–1
+  // Sections: straight in → curve → straight out
+  const totalLen = TRACK_STRAIGHT + TRACK_RADIUS * TRACK_TOTAL_ARC + TRACK_STRAIGHT;
+  const dist = t * totalLen;
+
+  if (dist <= TRACK_STRAIGHT) {
+    // straight in (along -Z)
+    return new THREE.Vector3(0, 0, -dist);
+  } else if (dist <= TRACK_STRAIGHT + TRACK_RADIUS * TRACK_TOTAL_ARC) {
+    // arc
+    const arcDist = dist - TRACK_STRAIGHT;
+    const angle   = arcDist / TRACK_RADIUS;
+    const cx = -TRACK_RADIUS; // center to the left of track entry
+    return new THREE.Vector3(
+      cx + TRACK_RADIUS * Math.sin(angle),
+      0,
+      -TRACK_STRAIGHT - TRACK_RADIUS * (1 - Math.cos(angle))
+    );
+  } else {
+    // straight out
+    const extraDist = dist - TRACK_STRAIGHT - TRACK_RADIUS * TRACK_TOTAL_ARC;
+    const angleEnd  = TRACK_TOTAL_ARC;
+    const cx        = -TRACK_RADIUS;
+    const basePos   = new THREE.Vector3(
+      cx + TRACK_RADIUS * Math.sin(angleEnd),
+      0,
+      -TRACK_STRAIGHT - TRACK_RADIUS * (1 - Math.cos(angleEnd))
+    );
+    // direction at end of curve
+    const dir = new THREE.Vector3(Math.cos(angleEnd), 0, -Math.sin(angleEnd));
+    return basePos.addScaledVector(dir, extraDist);
+  }
+}
+
+function trackTangentAtT(t) {
+  const eps = 0.0001;
+  const a = trackPositionAtT(Math.max(0, t - eps));
+  const b = trackPositionAtT(Math.min(1, t + eps));
+  return b.clone().sub(a).normalize();
+}
+
+// ── Build visible rail geometry ───────────────────────────────────────────────
+function buildRails() {
+  const group = new THREE.Group();
+  const GAUGE = 1.5;  // visual spacing ~R46 B division
+  const STEPS = 200;
+  const railMat = new THREE.MeshStandardMaterial({ color:0x888880, metalness:0.8, roughness:0.4 });
+  const tieMatr = new THREE.MeshStandardMaterial({ color:0x3A3028, roughness:0.9, metalness:0 });
+
+  for (let side = -1; side <= 1; side += 2) {
+    const pts = [];
+    for (let i = 0; i <= STEPS; i++) {
+      const p = trackPositionAtT(i / STEPS).clone();
+      const tan = trackTangentAtT(i / STEPS);
+      const right = new THREE.Vector3().crossVectors(tan, new THREE.Vector3(0,1,0)).normalize();
+      p.addScaledVector(right, side * GAUGE * 0.5);
+      pts.push(p);
+    }
+    const railCurve = new THREE.CatmullRomCurve3(pts);
+    const railGeo = new THREE.TubeGeometry(railCurve, STEPS, 0.04, 6, false);
+    const rail    = new THREE.Mesh(railGeo, railMat);
+    rail.castShadow = rail.receiveShadow = true;
+    group.add(rail);
+  }
+
+  // ties every 60cm
+  const TIE_INTERVAL = 0.6;
+  const totalLen = TRACK_STRAIGHT + TRACK_RADIUS * TRACK_TOTAL_ARC + TRACK_STRAIGHT;
+  const tieGeo = new THREE.BoxGeometry(GAUGE * 1.4, 0.12, 0.22);
+  for (let d = 0; d < totalLen; d += TIE_INTERVAL) {
+    const t = d / totalLen;
+    const pos = trackPositionAtT(t);
+    const tan = trackTangentAtT(t);
+    const tie = new THREE.Mesh(tieGeo, tieMatr);
+    tie.position.copy(pos).setY(-0.06);
+    tie.lookAt(pos.clone().add(tan));
+    tie.receiveShadow = true;
+    group.add(tie);
+  }
+  return group;
+}
+
+// ── Lighting ─────────────────────────────────────────────────────────────────
+function setupLighting() {
+  const ambient = new THREE.AmbientLight(0xC8D8FF, 0.5);
+  scene.add(ambient);
+
+  const sun = new THREE.DirectionalLight(0xFFF5D8, 3.0);
+  sun.position.set(20, 40, 10);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.near   = 0.5;
+  sun.shadow.camera.far    = 200;
+  sun.shadow.camera.left   = -60;
+  sun.shadow.camera.right  = 60;
+  sun.shadow.camera.top    = 40;
+  sun.shadow.camera.bottom = -40;
+  scene.add(sun);
+
+  const fill = new THREE.DirectionalLight(0xC0D0FF, 0.6);
+  fill.position.set(-15, 10, -20);
+  scene.add(fill);
+
+  // Warm under-light (platform bounce)
+  const bounce = new THREE.DirectionalLight(0xFFE8A0, 0.3);
+  bounce.position.set(0, -5, 0);
+  scene.add(bounce);
+}
+
+// ── Load sky ──────────────────────────────────────────────────────────────────
+function loadSky() {
+  new EXRLoader().load('/qwantani_dawn_2k.exr', tex => {
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    scene.background    = tex;
+    scene.environment   = tex;
+  });
+}
+
+// ── Train group ───────────────────────────────────────────────────────────────
+// The R46 GLB already contains 3 cars as one rigid object (49.91 m along its X axis).
+// We place the whole group on the track using atan2 rotation so +X aligns with tangent.
+const trainGroup = new THREE.Group();
+scene.add(trainGroup);
+let carLength = 49.91; // metres — full 3-car set, updated from bbox
+let trainT    = 0.2;   // 0–1 along track; scroll-driven
+
+function placeTrainCars(t) {
+  if (trainGroup.children.length === 0) return;
+  const pos = trackPositionAtT(t);
+  const tan = trackTangentAtT(t);
+  trainGroup.position.set(pos.x, 0, pos.z);
+  // Align train +X axis with tangent direction (atan2 for pure-Y rotation)
+  trainGroup.rotation.y = Math.atan2(-tan.z, tan.x);
+}
+
+// ── Camera presets ────────────────────────────────────────────────────────────
+// trainT = 0.2 → group at (0, 0, -25.4), rotY = 90°
+// After rotation: train runs along world Z, spans Z ≈ 0 to Z ≈ -50
+// Train width: world X ±2.07  |  height: Y 0–4.34
+
+const CAM_PRESETS = [
+  // ① Train à quai, trois quarts — rear-right side view, full train visible
+  {
+    name: 'Quai 3/4',
+    setup() {
+      placeTrainCars(0.2);
+      camera.position.set(22, 7, 12);
+      controls.target.set(0, 2, -25);
+      camera.updateProjectionMatrix();
+    }
+  },
+  // ② Gros plan roues/rails — very low, right-side, mid-train
+  {
+    name: 'Roues + rails',
+    setup() {
+      placeTrainCars(0.2);
+      camera.position.set(5, 0.3, -20);
+      controls.target.set(1.5, 0.05, -20);
+      camera.updateProjectionMatrix();
+    }
+  },
+  // ③ Plancher au niveau quai — eye level from platform side
+  {
+    name: 'Plancher',
+    setup() {
+      placeTrainCars(0.2);
+      camera.position.set(12, 1.2, -20);
+      controls.target.set(2.5, 1.2, -20);
+      camera.updateProjectionMatrix();
+    }
+  },
+  // ④ 3 voitures dans le virage — elevated, train in arc
+  {
+    name: '3 voitures',
+    setup() {
+      placeTrainCars(0.47);
+      // At t=0.47, group is in arc ≈ (-33, 0, -44)
+      const ref = trackPositionAtT(0.47);
+      camera.position.set(ref.x + 30, 20, ref.z + 30);
+      controls.target.set(ref.x - 10, 2, ref.z - 10);
+      camera.updateProjectionMatrix();
+    }
+  },
+  // ⑤ Vue large station
+  {
+    name: 'Station',
+    setup() {
+      placeTrainCars(0.2);
+      camera.position.set(35, 18, 15);
+      controls.target.set(-5, 2, -25);
+      camera.updateProjectionMatrix();
+    }
+  }
+];
+
+let currentView = 0;
+let trainBBox = null;
+
+function activateView(i) {
+  currentView = i;
+  document.querySelectorAll('.vbtn').forEach((b, j) => b.classList.toggle('active', i === j));
+  CAM_PRESETS[i].setup(trainBBox);
+  controls.update();
+  showInfo(CAM_PRESETS[i].name);
+}
+
+function showInfo(label) {
+  const el = document.getElementById('info-bar');
+  el.textContent = label.toUpperCase();
+  el.style.opacity = '1';
+  setTimeout(() => { el.style.opacity = '0'; }, 1500);
+}
+
+// ── Loader progress ───────────────────────────────────────────────────────────
+let loadCount = 0;
+let loadTotal = 2;
+
+function setProgress(label, pct) {
+  document.getElementById('loader-label').textContent = label;
+  document.getElementById('loader-bar').style.width = pct + '%';
+}
+
+function maybeHideLoader() {
+  loadCount++;
+  if (loadCount >= loadTotal) {
+    setProgress('Prêt.', 100);
+    setTimeout(() => {
+      document.getElementById('loader').style.opacity = '0';
+      document.getElementById('loader').style.transition = 'opacity 600ms';
+      setTimeout(() => { document.getElementById('loader').style.display = 'none'; }, 600);
+    }, 400);
+  }
+}
+
+// ── Load train ────────────────────────────────────────────────────────────────
+const gltfLoader = new GLTFLoader();
+// Wait for MeshoptDecoder WASM to initialize before loading
+await MeshoptDecoder.ready;
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+
+function placeCarsOnTrack() {
+  placeTrainCars(trainT);
+  // Recompute bbox after placement so camera presets use current world position
+  if (trainGroup.children.length > 0) {
+    trainGroup.updateMatrixWorld(true);
+    trainBBox = new THREE.Box3().setFromObject(trainGroup);
+    const bc = trainBBox.getCenter(new THREE.Vector3());
+    const bs = trainBBox.getSize(new THREE.Vector3());
+    console.log(`trainGroup pos: ${trainGroup.position.x.toFixed(1)},${trainGroup.position.y.toFixed(1)},${trainGroup.position.z.toFixed(1)} | rotY: ${(trainGroup.rotation.y*180/Math.PI).toFixed(1)}°`);
+    console.log(`world bbox center: ${bc.x.toFixed(1)},${bc.y.toFixed(1)},${bc.z.toFixed(1)} size: ${bs.x.toFixed(1)},${bs.y.toFixed(1)},${bs.z.toFixed(1)}`);
+  }
+  activateView(currentView);
+  console.log(`cam pos: ${camera.position.x.toFixed(1)},${camera.position.y.toFixed(1)},${camera.position.z.toFixed(1)} | target: ${controls.target.x.toFixed(1)},${controls.target.y.toFixed(1)},${controls.target.z.toFixed(1)}`);
+}
+
+gltfLoader.load(
+  '/models/r46_train.glb',
+  gltf => {
+    const car = gltf.scene;
+
+    // Force matrix world update
+    car.updateMatrixWorld(true);
+
+    // Count meshes and sample positions for debugging
+    let meshCount = 0;
+    let samplePos = null;
+    const manualBox = new THREE.Box3();
+    const tempBox = new THREE.Box3();
+    car.traverse(o => {
+      if (!o.isMesh || !o.geometry) return;
+      meshCount++;
+      const geo = o.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      if (geo.boundingBox) {
+        tempBox.copy(geo.boundingBox).applyMatrix4(o.matrixWorld);
+        manualBox.union(tempBox);
+      }
+      if (!samplePos && geo.attributes.position?.count > 0) {
+        const pa = geo.attributes.position;
+        samplePos = { x: pa.getX(0), y: pa.getY(0), z: pa.getZ(0) };
+      }
+    });
+    const mn = manualBox.min, mx = manualBox.max;
+    console.log(`Meshes: ${meshCount} | BOX_MIN: ${mn.x.toFixed(2)}, ${mn.y.toFixed(2)}, ${mn.z.toFixed(2)} | BOX_MAX: ${mx.x.toFixed(2)}, ${mx.y.toFixed(2)}, ${mx.z.toFixed(2)}`);
+
+    const rawBox  = manualBox.isEmpty() ? new THREE.Box3().setFromObject(car) : manualBox;
+    const rawSize = rawBox.getSize(new THREE.Vector3());
+
+    if (rawSize.length() < 0.01) {
+      console.warn('Bbox empty — fallback');
+      rawBox.set(new THREE.Vector3(-25, -1, -2), new THREE.Vector3(25, 3.3, 2));
+      rawSize.set(50, 4.3, 4);
+    }
+
+    carLength = rawSize.x; // train runs along X (49.91 m)
+    console.log('Car bbox X/Y/Z:', rawSize.x.toFixed(2), rawSize.y.toFixed(2), rawSize.z.toFixed(2), 'm');
+
+    document.getElementById('hud-right').children[0].textContent =
+      `229k tri · ${carLength.toFixed(0)}m · 3 voitures`;
+
+    // Center train in XZ so bbox center sits at trainGroup origin
+    const cx = (rawBox.min.x + rawBox.max.x) / 2;
+    const cz = (rawBox.min.z + rawBox.max.z) / 2;
+    car.position.set(-cx, -rawBox.min.y, -cz);
+    car.updateMatrixWorld(true);
+
+    // Enable shadow casting/receiving on all meshes
+    car.traverse(o => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
+
+    // The GLB already contains the full 3-car R46 — add it directly (no cloning)
+    trainGroup.add(car);
+
+    placeCarsOnTrack();
+    maybeHideLoader();
+
+    // Post-load render info (after 2 frames)
+    setTimeout(() => {
+      renderer.render(scene, camera);
+      const info = renderer.info.render;
+      console.log(`POST-LOAD render: calls=${info.calls} tris=${info.triangles}`);
+      let visMeshes = 0, hidMeshes = 0;
+      scene.traverse(o => {
+        if (o.isMesh) { if (o.visible) visMeshes++; else hidMeshes++; }
+      });
+      console.log(`POST-LOAD visible=${visMeshes} hidden=${hidMeshes}`);
+      console.log('trainGroup children:', trainGroup.children.length, '| car.visible:', car.visible);
+    }, 200);
+  },
+  xhr => {
+    const pct = Math.round((xhr.loaded / (xhr.total || 1)) * 60);
+    setProgress(`Chargement train… ${Math.round((xhr.loaded || 0) / 1024 / 1024)} MB`, pct);
+  },
+  err => {
+    console.error('Train load error:', err);
+    setProgress('Erreur train: ' + err, 0);
+    maybeHideLoader();
+  }
+);
+
+// ── Load station ──────────────────────────────────────────────────────────────
+const stationGroup = new THREE.Group();
+scene.add(stationGroup);
+
+gltfLoader.load(
+  '/models/r46_station_v2.glb',
+  gltf => {
+    const station = gltf.scene;
+    station.traverse(o => {
+      if (o.isMesh) {
+        o.receiveShadow = true;
+        o.castShadow    = false; // station doesn't cast, only receives
+      }
+    });
+
+    // Align station floor to y=0
+    const sb = new THREE.Box3().setFromObject(station);
+    station.position.y = -sb.min.y;
+    stationGroup.add(station);
+    setProgress('Station chargée.', 90);
+    maybeHideLoader();
+  },
+  xhr => {
+    const pct = 60 + Math.round((xhr.loaded / (xhr.total || 1)) * 30);
+    setProgress(`Chargement station… ${Math.round((xhr.loaded || 0) / 1024 / 1024)} MB`, pct);
+  },
+  err => {
+    console.warn('Station non disponible, chargement sans station.', err);
+    // Station optional — count as loaded
+    maybeHideLoader();
+    setProgress('Station indisponible.', 90);
+  }
+);
+
+// ── Ground / platform placeholder ─────────────────────────────────────────────
+const groundMat = new THREE.MeshStandardMaterial({ color:0x1A1816, roughness:0.9, metalness:0.1 });
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), groundMat);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// Platform slab
+const platMat = new THREE.MeshStandardMaterial({ color:0x2A2520, roughness:0.8, metalness:0 });
+const platGeo = new THREE.BoxGeometry(4, 0.9, 90);
+const plat = new THREE.Mesh(platGeo, platMat);
+plat.position.set(5, 0.45, -20);
+plat.receiveShadow = plat.castShadow = true;
+scene.add(plat);
+
+// Rails
+const rails = buildRails();
+scene.add(rails);
+
+// ── Resize ────────────────────────────────────────────────────────────────────
+function onResize() {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+window.addEventListener('resize', onResize);
+onResize();
+
+// ── Scroll ────────────────────────────────────────────────────────────────────
+let scrollY = 0;
+window.addEventListener('wheel', e => {
+  scrollY = Math.max(0, Math.min(1, scrollY + e.deltaY * 0.001));
+  trainT = 0.05 + scrollY * 0.65;
+  placeTrainCars(trainT);
+  if (trainGroup.children.length > 0) trainBBox = new THREE.Box3().setFromObject(trainGroup);
+}, { passive: true });
+
+// ── View buttons ───────────────────────────────────────────────────────────────
+document.querySelectorAll('.vbtn').forEach(btn => {
+  btn.addEventListener('click', () => activateView(+btn.dataset.v));
+});
+
+// Keyboard shortcuts
+window.addEventListener('keydown', e => {
+  const n = parseInt(e.key);
+  if (n >= 1 && n <= 5) activateView(n - 1);
+});
+
+// ── Sky ───────────────────────────────────────────────────────────────────────
+loadSky();
+setupLighting();
+
+// Initial camera — view ①
+camera.position.set(10, 5, 15);
+controls.target.set(0, 2, -10);
+controls.update();
+
+// ── Render loop ───────────────────────────────────────────────────────────────
+let frames = 0, lastFPSTime = performance.now();
+let diagDone = false;
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+
+  // Log camera position after stabilization (frames 300 ≈ 5s)
+  if (frames === 300) {
+    const cp = camera.position, ct = controls.target;
+    console.log(`CAM at frames=300: pos=(${cp.x.toFixed(1)},${cp.y.toFixed(1)},${cp.z.toFixed(1)}) tgt=(${ct.x.toFixed(1)},${ct.y.toFixed(1)},${ct.z.toFixed(1)})`);
+    const info = renderer.info.render;
+    console.log(`render at 300: calls=${info.calls} tris=${info.triangles}`);
+  }
+
+  frames++;
+  const now = performance.now();
+  if (now - lastFPSTime > 1000) {
+    document.getElementById('hud-fps').textContent = frames + ' fps';
+    frames = 0;
+    lastFPSTime = now;
+  }
+}
+animate();
+</script>
+</body>
+</html>
