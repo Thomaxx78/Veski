@@ -123,6 +123,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass }      from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass }      from 'three/addons/postprocessing/ShaderPass.js';
 import { EXRLoader }       from 'three/addons/loaders/EXRLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const Q = new URLSearchParams(location.search);
 const IS_MOBILE = window.innerWidth < 768;
@@ -141,7 +142,7 @@ const hud=document.getElementById('hud');
 // ── Renderer ──
 const canvas=document.getElementById('c');
 const renderer=new THREE.WebGLRenderer({canvas,antialias:!IS_MOBILE,powerPreference:'high-performance'});
-renderer.setPixelRatio(Math.min(devicePixelRatio, IS_MOBILE?1.5:2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_MOBILE?1:1.5));
 renderer.toneMapping=THREE.AgXToneMapping;
 renderer.toneMappingExposure=1.3;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
@@ -192,6 +193,26 @@ const SEG = {
   stationB:[ 980,1200],   // terminus (station réutilisée, retournée)
 };
 const TRACK_Y = 0;        // sommet du rail en Y monde
+
+// ── Culling par décor : on ne garde visibles que les segments proches du train ──
+// (évite de rendre les 2 stations + viaduc + tunnels en même temps)
+const cullables=[];                       // {obj, xa, xb}
+function track(obj, xa, xb){ cullables.push({obj, xa, xb}); return obj; }
+const CULL_BACK=130, CULL_FWD=300;        // marges généreuses → aucune coupure visible
+function applyCull(trainX){
+  const lo=trainX-CULL_BACK, hi=trainX+CULL_FWD;
+  for(const c of cullables) c.obj.visible = (c.xb>=lo && c.xa<=hi);
+}
+
+// ── Traverses instanciées : 1 draw call au lieu de centaines de meshes ──
+function addTies(group, xa, xb, step, mat, {y=0.03, z=0, w=0.26, h=0.1, d=2.4}={}){
+  const n=Math.max(1, Math.floor((xb-xa)/step));
+  const inst=new THREE.InstancedMesh(new THREE.BoxGeometry(w,h,d), mat, n);
+  const m=new THREE.Matrix4();
+  for(let i=0;i<n;i++){ m.makeTranslation(xa+i*step, y, z); inst.setMatrixAt(i, m); }
+  inst.instanceMatrix.needsUpdate=true; inst.frustumCulled=false;
+  group.add(inst); return inst;
+}
 
 // Textures béton partagées (tunnels, ballast)
 const tLoader=new THREE.TextureLoader();
@@ -245,7 +266,7 @@ function addPoster(group, line1, line2, pos, rotY, scale=1){
 const TUBE_R=6.0, TUBE_CY=3.0;
 function wallLat(y){const d=TUBE_R*TUBE_R-(y-TUBE_CY)*(y-TUBE_CY);return d>0?Math.sqrt(d):0;}
 function buildTunnel(xa, xb, {red=false, posters=[]}={}){
-  const g=new THREE.Group(); scene.add(g);
+  const g=new THREE.Group(); scene.add(g); track(g, xa, xb);
   const len=xb-xa, mid=(xa+xb)/2;
   const circ=2*Math.PI*TUBE_R;
   const w=concreteSet(Math.round(len/3), Math.round(circ/3));
@@ -270,25 +291,27 @@ function buildTunnel(xa, xb, {red=false, posters=[]}={}){
   const ball=new THREE.Mesh(new THREE.BoxGeometry(len,0.14,2.9),new THREE.MeshStandardMaterial({map:bg.d,normalMap:bg.n,roughnessMap:bg.r,color:0x1d1a15,roughness:1,metalness:0,envMapIntensity:0.2}));
   ball.position.set(mid,0.0,0); g.add(ball);
   const tieMat=new THREE.MeshStandardMaterial({color:0x19150f,roughness:1});
-  for(let x=xa;x<xb;x+=0.65){const t=new THREE.Mesh(new THREE.BoxGeometry(0.26,0.1,2.4),tieMat);t.position.set(x,0.03,0);g.add(t);}
+  addTies(g, xa, xb, 0.65, tieMat);                 // traverses instanciées (1 draw call)
   const railMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.16,metalness:1,envMapIntensity:2.0});
   [-0.7175,0.7175].forEach(z=>{const r=new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(xa,0.08,z),new THREE.Vector3(xb,0.08,z)),2,0.07,8,false),railMat);g.add(r);});
-  // lampes alternées + bulbes émissifs
-  const lampMat=new THREE.MeshStandardMaterial({color:0x15130e,roughness:0.9,metalness:0.3});
+  // lampes alternées : bulbes émissifs instanciés + quelques vraies PointLight
   const bulbMat=new THREE.MeshStandardMaterial({color:red?0xff6050:0xffeedd,emissive:red?0xff2a1a:0xffddaa,emissiveIntensity:red?2.4:3.0,roughness:0.5});
   const lampCol=red?0xff2a18:0xffe0b0;
-  let li=0;
+  const bulbPos=[]; let li=0;
   for(let x=xa+4;x<xb;x+=7,li++){
     const litSide=(li%2)?1:-1;
     [-1,1].forEach(side=>{
       const yTop=TUBE_CY+1.6, wl=wallLat(yTop)*side;
-      const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.1,8,8),bulbMat);
-      bulb.position.set(x, yTop, wl-side*0.5); g.add(bulb);
+      bulbPos.push([x, yTop, wl-side*0.5]);
       if(li%2===0 && side===litSide){
         const pt=new THREE.PointLight(lampCol, red?5:8, 26, 2); pt.position.set(x,yTop,wl-side*0.5); g.add(pt);
       }
     });
   }
+  const bulbs=new THREE.InstancedMesh(new THREE.SphereGeometry(0.1,8,8), bulbMat, bulbPos.length);
+  const bm=new THREE.Matrix4();
+  bulbPos.forEach((p,i)=>{bm.makeTranslation(p[0],p[1],p[2]); bulbs.setMatrixAt(i,bm);});
+  bulbs.instanceMatrix.needsUpdate=true; bulbs.frustumCulled=false; g.add(bulbs);
   // affiches collées sur la paroi (hauteur d'œil)
   posters.forEach((p,i)=>{
     const x=xa+len*(i+0.5)/posters.length;
@@ -302,7 +325,7 @@ function buildTunnel(xa, xb, {red=false, posters=[]}={}){
 //  VIADUC procédural : tablier + piles + garde-corps + immeubles silhouettes
 // ─────────────────────────────────────────────────────────────────────────────
 function buildViaduc(xa,xb){
-  const g=new THREE.Group(); scene.add(g);
+  const g=new THREE.Group(); scene.add(g); track(g, xa, xb);
   const len=xb-xa, mid=(xa+xb)/2;
   // tablier béton
   const deckMat=new THREE.MeshStandardMaterial({color:0x6b6358,roughness:0.95,metalness:0,envMapIntensity:0.7});
@@ -310,37 +333,45 @@ function buildViaduc(xa,xb){
   // ballast + rails sur le tablier
   const railMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.16,metalness:1,envMapIntensity:2.4});
   const tieMat=new THREE.MeshStandardMaterial({color:0x2a241b,roughness:1});
-  for(let x=xa;x<xb;x+=0.7){const t=new THREE.Mesh(new THREE.BoxGeometry(0.26,0.12,2.6),tieMat);t.position.set(x,-0.1,0);g.add(t);}
+  addTies(g, xa, xb, 0.7, tieMat, {y:-0.1, w:0.26, h:0.12, d:2.6});   // instancié
   [-0.7175,0.7175].forEach(z=>{const r=new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(xa,0.02,z),new THREE.Vector3(xb,0.02,z)),2,0.07,8,false),railMat);g.add(r);});
-  // garde-corps métal des deux côtés (poutres + montants)
+  // garde-corps métal : poutres + montants instanciés
   const steel=new THREE.MeshStandardMaterial({color:0x3b3f46,roughness:0.5,metalness:0.9,envMapIntensity:1.4});
+  const postPos=[];
   [-1,1].forEach(side=>{
     const z=side*4.3;
     const rail=new THREE.Mesh(new THREE.BoxGeometry(len,0.12,0.12),steel);rail.position.set(mid,1.1,z);g.add(rail);
     const rail2=new THREE.Mesh(new THREE.BoxGeometry(len,0.12,0.12),steel);rail2.position.set(mid,0.55,z);g.add(rail2);
-    for(let x=xa;x<xb;x+=3){const p=new THREE.Mesh(new THREE.BoxGeometry(0.12,1.2,0.12),steel);p.position.set(x,0.5,z);g.add(p);}
+    for(let x=xa;x<xb;x+=3){ postPos.push([x,0.5,z]); }
   });
+  const posts=new THREE.InstancedMesh(new THREE.BoxGeometry(0.12,1.2,0.12), steel, postPos.length);
+  { const m=new THREE.Matrix4(); postPos.forEach((p,i)=>{m.makeTranslation(p[0],p[1],p[2]);posts.setMatrixAt(i,m);});
+    posts.instanceMatrix.needsUpdate=true; posts.frustumCulled=false; g.add(posts); }
   // piles sous le tablier
   const pierMat=new THREE.MeshStandardMaterial({color:0x56504a,roughness:1,metalness:0});
   for(let x=xa+12;x<xb;x+=28){const p=new THREE.Mesh(new THREE.BoxGeometry(2.4,30,5),pierMat);p.position.set(x,-16,0);g.add(p);}
   // sol lointain (ville en contrebas, dans la brume)
   const groundMat=new THREE.MeshStandardMaterial({color:0x2a2e36,roughness:1,metalness:0});
   const gnd=new THREE.Mesh(new THREE.PlaneGeometry(len+400,900),groundMat);gnd.rotation.x=-Math.PI/2;gnd.position.set(mid,-32,0);g.add(gnd);
-  // immeubles haussmanniens en SILHOUETTES, plusieurs profondeurs, jamais de près
+  // immeubles haussmanniens en SILHOUETTES : 1 InstancedMesh par profondeur (cube unité + scale)
   const bMat=[0x3a3f49,0x323740,0x2b2f38].map(c=>new THREE.MeshStandardMaterial({color:c,roughness:1,metalness:0,envMapIntensity:0.4}));
   let seed=1234; const rnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff;};
+  const unit=new THREE.BoxGeometry(1,1,1);
   [70,120,180].forEach((depth,layer)=>{
+    const mats=[];
     [-1,1].forEach(side=>{
       for(let x=xa-40;x<xb+40;x+=10+rnd()*8){
-        const h=14+rnd()*26-layer*2;
-        const w0=8+rnd()*10;
-        const b=new THREE.Mesh(new THREE.BoxGeometry(w0,h,w0),bMat[layer]);
-        b.position.set(x, -32+h/2, side*(depth+rnd()*30));
-        // toit mansardé : petit prisme
-        g.add(b);
-        if(layer===0){const roof=new THREE.Mesh(new THREE.BoxGeometry(w0,3,w0),bMat[1]);roof.position.set(x,-32+h+1.5,side*(depth+rnd()*30));}
+        const h=14+rnd()*26-layer*2, w0=8+rnd()*10;
+        const mm=new THREE.Matrix4().compose(
+          new THREE.Vector3(x, -32+h/2, side*(depth+rnd()*30)),
+          new THREE.Quaternion(),
+          new THREE.Vector3(w0,h,w0));
+        mats.push(mm);
       }
     });
+    const inst=new THREE.InstancedMesh(unit, bMat[layer], mats.length);
+    mats.forEach((m,i)=>inst.setMatrixAt(i,m));
+    inst.instanceMatrix.needsUpdate=true; inst.frustumCulled=false; g.add(inst);
   });
   return g;
 }
@@ -349,7 +380,7 @@ function buildViaduc(xa,xb){
 //  AIGUILLAGE : la voie se dédouble puis se rejoint avant le terminus
 // ─────────────────────────────────────────────────────────────────────────────
 function buildSwitch(xa,xb){
-  const g=new THREE.Group(); scene.add(g);
+  const g=new THREE.Group(); scene.add(g); track(g, xa, xb);
   const len=xb-xa;
   // tube sombre englobant (on reste en souterrain)
   const w=concreteSet(Math.round(len/3), Math.round(2*Math.PI*TUBE_R/3));
@@ -360,8 +391,9 @@ function buildSwitch(xa,xb){
   const tieMat=new THREE.MeshStandardMaterial({color:0x19150f,roughness:1});
   // deux voies qui s'écartent (Z = ±offset) puis reviennent à 0
   const branch=x=>{const t=clamp((x-xa)/len,0,1); return Math.sin(t*Math.PI)*5.0;}; // 0 aux extrémités, 5 au milieu
+  const tiePos=[];
   [-1,1].forEach(dir=>{
-    for(let x=xa;x<xb;x+=0.7){const zc=dir*branch(x);const t=new THREE.Mesh(new THREE.BoxGeometry(0.26,0.1,2.4),tieMat);t.position.set(x,0.03,zc);g.add(t);}
+    for(let x=xa;x<xb;x+=0.7){ tiePos.push([x,0.03,dir*branch(x)]); }
     const N=80, pts=[];for(let i=0;i<=N;i++){const x=xa+len*i/N;pts.push(new THREE.Vector3(x,0.08,dir*branch(x)));}
     const c=new THREE.CatmullRomCurve3(pts);
     [-0.7175,0.7175].forEach(zo=>{
@@ -369,6 +401,9 @@ function buildSwitch(xa,xb){
       const r=new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(p2),N,0.07,6,false),railMat);g.add(r);
     });
   });
+  { const ties=new THREE.InstancedMesh(new THREE.BoxGeometry(0.26,0.1,2.4), tieMat, tiePos.length);
+    const m=new THREE.Matrix4(); tiePos.forEach((p,i)=>{m.makeTranslation(p[0],p[1],p[2]);ties.setMatrixAt(i,m);});
+    ties.instanceMatrix.needsUpdate=true; ties.frustumCulled=false; g.add(ties); }
   // quelques lampes froides
   for(let x=xa+6;x<xb;x+=14){const pt=new THREE.PointLight(0x9fb0c8,5,30,2);pt.position.set(x,TUBE_CY+2,0);g.add(pt);
     const b=new THREE.Mesh(new THREE.SphereGeometry(0.12,8,8),new THREE.MeshStandardMaterial({color:0xcfe0ff,emissive:0xaac0ff,emissiveIntensity:2.2}));b.position.set(x,TUBE_CY+2,0);g.add(b);}
@@ -420,6 +455,39 @@ function fixTrainMaterials(car){
   });
 }
 
+// Fusionne les meshes du train par matériau : ~1450 draw calls -> ~15.
+// (Appeler APRÈS fixTrainMaterials, pour fusionner avec les matériaux finaux.)
+// frame = repère de destination (trainGroup, scale 1) ; source = sous-arbre à fusionner.
+function mergeByMaterial(frame, source){
+  frame.updateMatrixWorld(true); source.updateMatrixWorld(true);
+  const frameInv=new THREE.Matrix4().copy(frame.matrixWorld).invert();
+  // Déquantifie un attribut (KHR_mesh_quantization : int normalisés) en Float32,
+  // sinon applyMatrix4 clampe les positions dans [-1,1] → le train s'effondre.
+  const deq=(a)=>{ const dst=new Float32Array(a.count*a.itemSize);
+    for(let i=0;i<a.count;i++) for(let k=0;k<a.itemSize;k++) dst[i*a.itemSize+k]=a.getComponent(i,k);
+    return new THREE.BufferAttribute(dst, a.itemSize, false); };
+  const groups=new Map();
+  source.traverse(o=>{
+    if(!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
+    let src=o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
+    const g=new THREE.BufferGeometry();
+    g.setAttribute('position', deq(src.getAttribute('position')));
+    if(src.getAttribute('normal')) g.setAttribute('normal', deq(src.getAttribute('normal'))); else g.computeVertexNormals();
+    g.setAttribute('uv', src.getAttribute('uv') ? deq(src.getAttribute('uv'))
+                                                : new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count*2),2));
+    o.updateWorldMatrix(true,false);
+    g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(frameInv, o.matrixWorld));  // → repère de `frame`
+    const key=o.material.uuid;
+    if(!groups.has(key)) groups.set(key,{mat:o.material, geoms:[]});
+    groups.get(key).geoms.push(g);
+  });
+  const merged=new THREE.Group(); let draws=0;
+  groups.forEach(({mat,geoms})=>{ const g=mergeGeometries(geoms,false);
+    if(g){ const m=new THREE.Mesh(g,mat); m.frustumCulled=false; m.layers.enable(1); merged.add(m); draws++; } });
+  frame.add(merged);
+  return draws;
+}
+
 // Station : retire panneaux NYC, répare matériaux transparents à tort
 function prepStation(root){
   const rm=[];
@@ -452,6 +520,7 @@ try{
   car.position.set(-(b2.min.x+b2.max.x)/2, -b2.min.y, -(b2.min.z+b2.max.z)/2);
   fixTrainMaterials(car);
   trainGroup.add(car); trainCar=car; trainHalfLen=s2.x/2;
+  if(!Q.has('nomerge')){ mergeByMaterial(trainGroup, car); trainGroup.remove(car); }  // ~1450 meshes -> ~15 draws
   // phares : spots vers l'avant (+X)
   [-0.9,0.9].forEach(zo=>{const hl=new THREE.SpotLight(0xfff2d8,26,70,Math.PI*0.10,0.4,1.6);hl.position.set(trainHalfLen,1.7,zo);hl.target.position.set(trainHalfLen+30,0.1,zo);trainGroup.add(hl,hl.target);});
   // intérieur chaud
@@ -462,10 +531,11 @@ try{
   const stA=sg.scene; const nRem=prepStation(stA);
   // Aligne la station : voie locale (railY≈-1.1, trackZ≈-3.5) → monde (Y=0, Z=0)
   const ST_Y=1.12, ST_Z=3.5;
-  stA.position.set(0, ST_Y, ST_Z); scene.add(stA);
+  stA.position.set(0, ST_Y, ST_Z); scene.add(stA); track(stA, SEG.stationA[0], SEG.stationA[1]);
   // Terminus : station réutilisée, retournée pour que sa bouche fasse face au train
   const stB=sg.scene.clone(true);
   stB.position.set(SEG.stationB[0]+100, ST_Y, -ST_Z); stB.rotation.y=Math.PI; scene.add(stB);
+  track(stB, SEG.stationB[0], SEG.stationB[1]);
 
   setLoad(78,'Décors…');
   buildTunnel(SEG.tunnel[0], SEG.tunnel[1], {posters:[['La 13 est blindée'],['Encore 8 minutes'],['Le métro vu de dedans']]});
@@ -579,6 +649,7 @@ function step(dt, snap){
   if(ready){
     const trainX=sampleX(s);
     trainGroup.position.set(trainX,0,0);
+    applyCull(trainX);                 // n'affiche que les décors proches
     const cam=sampleVec(KCAM,s,6);   // along,up,lat, lookAlong,lookY,lookLat
     breath+=dt*0.4;
     _eye.set(trainX+cam[0]+Math.sin(breath*1.3)*0.02, cam[1]+Math.sin(breath*0.9)*0.015, cam[2]);
@@ -605,6 +676,10 @@ function frame(){
 }
 // Capture : positionne exactement à t puis rend une seule frame (thread libre entre deux appels).
 window.__renderAt=t=>{ target=clamp(t,0,1); step(0,true); };
+// Mesure : draw calls + triangles de la SCÈNE seule (hors passes post-process).
+window.__measureScene=t=>{ target=clamp(t,0,1); step(0,true); renderer.info.reset(); renderer.render(scene,camera);
+  const seg=Object.entries(SEG).filter(([k,[a,b]])=>{const x=sampleX(clamp(t,0,1));return x>=a-20&&x<=b+20;}).map(e=>e[0]);
+  return {calls:renderer.info.render.calls,tris:renderer.info.render.triangles,near:seg}; };
 let fps=0,fpsCt=0,fpsLast=performance.now();
 if(!CAP) frame();
 </script>
