@@ -7,11 +7,13 @@ dist/
 *.zip
 *.exr
 !public/mosaic_tunnel_1k.exr
+!public/qwantani_dawn_2k.exr
 
 # Modèles : on ne garde que les GLB finaux réellement chargés
 public/models/*
 !public/models/r46_train_desktop.glb
 !public/models/r46_train_mobile.glb
+!public/models/station_clean.glb
 public/train_preview.glb
 
 # Pages web sauvegardées sans rapport

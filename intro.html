@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VESKI — l'intro</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;background:#000;font-family:'Archivo','Arial',sans-serif;overflow-x:hidden;color:#E9E4D8}
+#canvas-wrap{position:fixed;top:0;left:0;width:100%;height:100svh;overflow:hidden;z-index:0}
+canvas{display:block;width:100%!important;height:100%!important}
+#scroll-driver{height:1300vh;position:relative;z-index:1}
+
+/* ── Récit HTML (vraies balises, par-dessus la 3D) ── */
+#story{position:fixed;inset:0;z-index:3;pointer-events:none}
+.beat{position:absolute;opacity:0;transition:opacity .5s ease;will-change:opacity}
+.beat.on{opacity:1}
+.kicker{font-size:12px;letter-spacing:.28em;text-transform:uppercase;color:#D92B2B;font-weight:700}
+.huge{font-family:'Anton','Arial Black',sans-serif;line-height:.92;text-transform:uppercase;
+  text-shadow:0 4px 30px rgba(0,0,0,.65)}
+.mid{font-family:'Anton',sans-serif;text-transform:uppercase;line-height:1;text-shadow:0 3px 24px rgba(0,0,0,.7)}
+.lede{font-size:clamp(15px,2vw,20px);max-width:30ch;line-height:1.35;text-shadow:0 2px 14px rgba(0,0,0,.8)}
+
+/* VESKI quai */
+#b-title{left:7vw;top:30vh}
+#b-title .huge{font-size:clamp(70px,17vw,230px);color:#E9E4D8}
+#b-title .huge em{color:#D92B2B;font-style:normal}
+#field{margin-top:22px;display:inline-flex;align-items:center;gap:14px;background:#E9E4D8;color:#141414;
+  padding:14px 20px;border-radius:2px;max-width:92vw;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+#field .lab{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#777}
+#field .val{font-family:'Anton',sans-serif;font-size:clamp(20px,3vw,30px);text-transform:uppercase}
+#field .go{margin-left:auto;background:#D92B2B;color:#E9E4D8;width:42px;height:42px;border-radius:2px;
+  display:flex;align-items:center;justify-content:center;font-size:20px}
+
+#b-depart{left:7vw;bottom:14vh}
+#b-depart .mid{font-size:clamp(26px,5.2vw,64px);color:#E9E4D8;max-width:18ch}
+#b-tunnel1{right:7vw;top:26vh;text-align:right}
+#b-tunnel1 .mid{font-size:clamp(34px,8vw,120px);color:#E9E4D8}
+#b-tunnel2{left:7vw;top:54vh}
+#b-tunnel2 .mid{font-size:clamp(26px,5vw,70px);color:#E9E4D8}
+#b-viaduc{left:7vw;bottom:16vh}
+#b-viaduc .mid{font-size:clamp(22px,4vw,52px);color:#E9E4D8;max-width:20ch}
+#b-red{left:50%;top:40vh;transform:translateX(-50%);text-align:center}
+#b-red .mid{font-size:clamp(30px,7vw,100px);color:#D92B2B;text-shadow:0 0 40px rgba(217,43,43,.5)}
+#b-switch{left:0;right:0;top:40vh;display:flex;justify-content:space-between;padding:0 7vw}
+#b-switch .opt{font-family:'Anton',sans-serif;text-transform:uppercase;font-size:clamp(20px,3.4vw,46px);line-height:1}
+#b-switch .opt small{display:block;font-family:'Archivo';font-size:13px;letter-spacing:.1em;margin-top:8px;opacity:.8;font-weight:400}
+#b-switch .l{color:#D92B2B}#b-switch .r{color:#E9E4D8;text-align:right}
+#b-end{left:0;right:0;top:34vh;text-align:center}
+#b-end .mid{font-size:clamp(30px,6vw,84px);color:#E9E4D8}
+#b-end .lede{margin:14px auto 0}
+
+/* ── Boutons toujours visibles ── */
+#controls{position:fixed;z-index:5;right:18px;bottom:18px;display:flex;gap:10px;flex-direction:column;align-items:flex-end}
+#controls a{pointer-events:auto;text-decoration:none;font-weight:700;letter-spacing:.04em;font-size:14px;
+  padding:12px 18px;border-radius:2px;transition:transform .15s}
+#controls a:active{transform:scale(.96)}
+.btn-primary{background:#D92B2B;color:#E9E4D8;box-shadow:0 8px 28px rgba(217,43,43,.35)}
+.btn-ghost{background:rgba(20,20,20,.6);color:#E9E4D8;border:1px solid rgba(233,228,216,.3);font-size:12px}
+#disclaimer{position:fixed;left:14px;bottom:14px;z-index:5;font-size:10px;letter-spacing:.06em;
+  color:rgba(233,228,216,.55);max-width:46vw;line-height:1.4}
+#progress{position:fixed;left:0;top:0;height:3px;background:#D92B2B;width:0;z-index:6;transition:width .1s linear}
+
+/* ── Loader ── */
+#loader{position:fixed;inset:0;background:#0c0c0c;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;z-index:50;transition:opacity .7s}
+#loader.hidden{opacity:0;pointer-events:none}
+#loader .lt{font-family:'Anton',sans-serif;font-size:46px;letter-spacing:.12em;color:#E9E4D8}
+#loader .lt em{color:#D92B2B;font-style:normal}
+#lbar-wrap{width:220px;height:2px;background:#2a2a2a;margin-top:20px}
+#lbar{height:100%;background:#D92B2B;width:0;transition:width .3s}
+#ltext{margin-top:12px;font-size:11px;letter-spacing:.15em;color:#6a6a6a;text-transform:uppercase}
+#hud{position:fixed;top:8px;left:12px;z-index:6;font:10px/1.5 monospace;color:rgba(217,43,43,.7);pointer-events:none;white-space:pre}
+</style>
+</head>
+<body>
+<div id="scroll-driver"><div id="canvas-wrap"><canvas id="c"></canvas></div></div>
+
+<div id="story">
+  <div class="beat" id="b-title">
+    <div class="kicker">Le Waze du métro parisien</div>
+    <div class="huge"><em>VES</em>KI</div>
+    <div id="field"><span class="lab">Où tu vas ?</span><span class="val">Bastille</span><span class="go">→</span></div>
+  </div>
+  <div class="beat" id="b-depart"><div class="kicker">Départ</div><div class="mid">Le métro, vu par ceux qui sont dedans.</div></div>
+  <div class="beat" id="b-tunnel1"><div class="mid">La&nbsp;13<br>est&nbsp;blindée.</div></div>
+  <div class="beat" id="b-tunnel2"><div class="mid">Encore 8 minutes.</div></div>
+  <div class="beat" id="b-viaduc"><div class="kicker">Sur le viaduc</div><div class="mid">Respire. On voit le jour se lever.</div></div>
+  <div class="beat" id="b-red"><div class="kicker" style="color:#E9E4D8">Alerte</div><div class="mid">Ça contrôle à Châtelet.</div></div>
+  <div class="beat" id="b-switch">
+    <div class="opt l">Tout droit<small>Contrôleurs signalés</small></div>
+    <div class="opt r">Passe par là<small>Voie libre · +3 min</small></div>
+  </div>
+  <div class="beat" id="b-end"><div class="mid">Terminus.</div><div class="lede">L'appli t'attend de l'autre côté des portes.</div></div>
+</div>
+
+<div id="controls">
+  <a class="btn-primary" href="/app.html">Ouvrir l'app →</a>
+  <a class="btn-ghost" href="/app.html">Passer l'intro</a>
+</div>
+<div id="disclaimer">Projet étudiant fictif, données simulées. Aucune donnée réelle, aucun signalement partagé.</div>
+<div id="progress"></div>
+<div id="hud"></div>
+
+<div id="loader">
+  <div class="lt"><em>VES</em>KI</div>
+  <div id="lbar-wrap"><div id="lbar"></div></div>
+  <div id="ltext">Initialisation…</div>
+</div>
+
+<script type="importmap">{"imports":{
+  "three":"https://unpkg.com/three@0.169.0/build/three.module.js",
+  "three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"
+}}</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader }      from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder }  from 'https://unpkg.com/meshoptimizer@0.21.0/meshopt_decoder.module.js';
+import { EffectComposer }  from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass }      from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass }      from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass }      from 'three/addons/postprocessing/ShaderPass.js';
+import { EXRLoader }       from 'three/addons/loaders/EXRLoader.js';
+
+const Q = new URLSearchParams(location.search);
+const IS_MOBILE = window.innerWidth < 768;
+const DEBUG = Q.has('debug');            // éclaire neutre, pas d'effets
+const HUDON = Q.has('hud');
+const L = THREE.MathUtils.lerp;
+const clamp = THREE.MathUtils.clamp;
+const smooth = t => t*t*(3-2*t);
+
+// ── Loader UI ──
+const loaderEl=document.getElementById('loader'), lbar=document.getElementById('lbar'), ltext=document.getElementById('ltext');
+const setLoad=(p,m)=>{lbar.style.width=p+'%'; if(m)ltext.textContent=m;};
+const hideLoader=()=>{loaderEl.classList.add('hidden'); setTimeout(()=>loaderEl.remove(),800);};
+const hud=document.getElementById('hud');
+
+// ── Renderer ──
+const canvas=document.getElementById('c');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:!IS_MOBILE,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_MOBILE?1.5:2));
+renderer.toneMapping=THREE.AgXToneMapping;
+renderer.toneMappingExposure=1.3;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+
+const scene=new THREE.Scene();
+scene.fog=new THREE.FogExp2(0x0a0c10, 0.012);
+scene.background=new THREE.Color(0x0a0c10);
+
+const camera=new THREE.PerspectiveCamera(52,1,0.3,2000);
+camera.position.set(0,3,12);
+function resize(){const w=canvas.clientWidth,h=canvas.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();composer?.setSize(w,h);}
+addEventListener('resize',resize);
+
+// ── Environnement (ciel de l'aube) : reflets inox + fond révélé sur le viaduc ──
+let skyTex=null, envTex=null, skyDome=null;
+const pmrem=new THREE.PMREMGenerator(renderer); pmrem.compileEquirectangularShader();
+new EXRLoader().load('/qwantani_dawn_2k.exr', tex=>{
+  tex.mapping=THREE.EquirectangularReflectionMapping;
+  skyTex=tex;
+  envTex=pmrem.fromEquirectangular(tex).texture;
+  scene.environment=envTex;
+  scene.environmentIntensity=0.5;
+  // Dôme de ciel (révélé seulement sur le viaduc via l'opacité → aucune coupure)
+  skyDome=new THREE.Mesh(new THREE.SphereGeometry(800,40,24),
+    new THREE.MeshBasicMaterial({map:tex, side:THREE.BackSide, fog:false, transparent:true, opacity:0, depthWrite:false}));
+  skyDome.renderOrder=-1; scene.add(skyDome);
+}, undefined, ()=>console.warn('[SKY] manquant'));
+
+// ── Lumières globales de base ──
+scene.add(new THREE.AmbientLight(0x20242c, DEBUG?3.5:0.6));
+if(DEBUG){
+  const d1=new THREE.DirectionalLight(0xffffff,2.2);d1.position.set(1,2,1);scene.add(d1);
+  const d2=new THREE.DirectionalLight(0xffffff,1.1);d2.position.set(-1,1,-1);scene.add(d2);
+}
+// Soleil de l'aube, bas (compte surtout sur le viaduc)
+const sun=new THREE.DirectionalLight(0xffd9a0, DEBUG?0:1.6);
+sun.position.set(400, 60, 300); scene.add(sun);
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  LAYOUT DU MONDE (axe de voyage = +X, voie à Z=0, sommet du rail à Y=0)
+// ─────────────────────────────────────────────────────────────────────────────
+const SEG = {
+  stationA:[-100, 100],   // modèle station (bouche tunnel à +100)
+  tunnel  :[ 100, 372],
+  viaduc  :[ 372, 620],
+  redtun  :[ 620, 872],
+  switch  :[ 850,1010],
+  stationB:[ 980,1200],   // terminus (station réutilisée, retournée)
+};
+const TRACK_Y = 0;        // sommet du rail en Y monde
+
+// Textures béton partagées (tunnels, ballast)
+const tLoader=new THREE.TextureLoader();
+function concreteSet(rx,ry){
+  const d=tLoader.load('/textures/concrete_wall_007_diff_1k.jpg');
+  const n=tLoader.load('/textures/concrete_wall_007_nor_gl_1k.jpg');
+  const r=tLoader.load('/textures/concrete_wall_007_rough_1k.jpg');
+  [d,n,r].forEach(t=>{t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rx,ry);t.colorSpace=THREE.NoColorSpace;});
+  d.colorSpace=THREE.SRGBColorSpace;
+  return {d,n,r};
+}
+
+// ── Affiche Veski en papier (texture canvas) : collée/déchirée sur les murs ──
+function posterTexture(line1, line2, variant=0){
+  const c=document.createElement('canvas'); c.width=512; c.height=640;
+  const x=c.getContext('2d');
+  x.fillStyle='#E9E4D8'; x.fillRect(0,0,512,640);
+  // salissures
+  for(let i=0;i<120;i++){x.fillStyle=`rgba(20,20,20,${Math.random()*0.05})`;const r=Math.random()*60;x.beginPath();x.arc(Math.random()*512,Math.random()*640,r,0,7);x.fill();}
+  x.fillStyle='#D92B2B'; x.fillRect(0,0,512,14);
+  x.fillStyle='#141414';
+  x.font='900 44px Anton, Arial Black, sans-serif';
+  x.textBaseline='top';
+  x.fillText('VESKI', 34, 40);
+  x.fillStyle='#D92B2B'; x.fillRect(34,100,120,6);
+  x.fillStyle='#141414';
+  x.font='900 72px Anton, Arial Black, sans-serif';
+  wrap(x, (line1||'').toUpperCase(), 34, 150, 440, 66);
+  if(line2){x.fillStyle='#D92B2B';x.font='900 56px Anton, Arial Black, sans-serif';wrap(x,line2.toUpperCase(),34,430,440,54);}
+  // déchirures : coins arrachés
+  x.globalCompositeOperation='destination-out';
+  x.beginPath();x.moveTo(512,0);x.lineTo(512,120);x.lineTo(512-90,0);x.closePath();x.fill();
+  x.beginPath();x.moveTo(0,640);x.lineTo(130,640);x.lineTo(0,640-70);x.closePath();x.fill();
+  x.globalCompositeOperation='source-over';
+  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=4;
+  return t;
+}
+function wrap(x,text,px,py,maxw,lh){const words=text.split(' ');let line='',yy=py;for(const w of words){const test=line?line+' '+w:w;if(x.measureText(test).width>maxw&&line){x.fillText(line,px,yy);line=w;yy+=lh;}else line=test;}x.fillText(line,px,yy);}
+
+function addPoster(group, line1, line2, pos, rotY, scale=1){
+  const geo=new THREE.PlaneGeometry(2.0*scale, 2.5*scale);
+  const mat=new THREE.MeshStandardMaterial({map:posterTexture(line1,line2),roughness:0.92,metalness:0,side:THREE.DoubleSide,
+    emissive:0x2a2620, emissiveIntensity:0.12});
+  const m=new THREE.Mesh(geo,mat); m.position.copy(pos); m.rotation.y=rotY; group.add(m);
+  return m;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  TUNNEL procédural (réemploi étape C) — xa..xb, option rouge
+// ─────────────────────────────────────────────────────────────────────────────
+const TUBE_R=6.0, TUBE_CY=3.0;
+function wallLat(y){const d=TUBE_R*TUBE_R-(y-TUBE_CY)*(y-TUBE_CY);return d>0?Math.sqrt(d):0;}
+function buildTunnel(xa, xb, {red=false, posters=[]}={}){
+  const g=new THREE.Group(); scene.add(g);
+  const len=xb-xa, mid=(xa+xb)/2;
+  const circ=2*Math.PI*TUBE_R;
+  const w=concreteSet(Math.round(len/3), Math.round(circ/3));
+  const curve=new THREE.LineCurve3(new THREE.Vector3(xa,TUBE_CY,0),new THREE.Vector3(xb,TUBE_CY,0));
+  const geo=new THREE.TubeGeometry(curve, Math.max(40,Math.round(len/4)), TUBE_R, 20, false);
+  // teinte par sommet : bas sale, variation longitudinale
+  const pos=geo.attributes.position, col=new Float32Array(pos.count*3), tmp=new THREE.Vector3(), cc=new THREE.Color();
+  for(let i=0;i<pos.count;i++){tmp.fromBufferAttribute(pos,i);
+    const yUp=clamp(tmp.y/(TUBE_CY+TUBE_R),0,1);
+    const dirt=0.35+0.65*Math.pow(yUp,0.8);
+    const zone=0.78+0.22*Math.sin(tmp.x*0.18)*Math.cos(tmp.x*0.07);
+    const v=clamp(dirt*zone,0.12,1);
+    if(red) cc.setRGB(v, v*0.5, v*0.42); else cc.setRGB(v,v*0.97,v*0.9);
+    cc.toArray(col,i*3);
+  }
+  geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+  const tube=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({map:w.d,normalMap:w.n,roughnessMap:w.r,vertexColors:true,
+    roughness:1,metalness:0,side:THREE.BackSide,color:red?0x6a4440:0x6d665b,envMapIntensity:0.3}));
+  g.add(tube);
+  // ballast + traverses + rails
+  const bg=concreteSet(Math.round(len/1.5),2);
+  const ball=new THREE.Mesh(new THREE.BoxGeometry(len,0.14,2.9),new THREE.MeshStandardMaterial({map:bg.d,normalMap:bg.n,roughnessMap:bg.r,color:0x1d1a15,roughness:1,metalness:0,envMapIntensity:0.2}));
+  ball.position.set(mid,0.0,0); g.add(ball);
+  const tieMat=new THREE.MeshStandardMaterial({color:0x19150f,roughness:1});
+  for(let x=xa;x<xb;x+=0.65){const t=new THREE.Mesh(new THREE.BoxGeometry(0.26,0.1,2.4),tieMat);t.position.set(x,0.03,0);g.add(t);}
+  const railMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.16,metalness:1,envMapIntensity:2.0});
+  [-0.7175,0.7175].forEach(z=>{const r=new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(xa,0.08,z),new THREE.Vector3(xb,0.08,z)),2,0.07,8,false),railMat);g.add(r);});
+  // lampes alternées + bulbes émissifs
+  const lampMat=new THREE.MeshStandardMaterial({color:0x15130e,roughness:0.9,metalness:0.3});
+  const bulbMat=new THREE.MeshStandardMaterial({color:red?0xff6050:0xffeedd,emissive:red?0xff2a1a:0xffddaa,emissiveIntensity:red?2.4:3.0,roughness:0.5});
+  const lampCol=red?0xff2a18:0xffe0b0;
+  let li=0;
+  for(let x=xa+4;x<xb;x+=7,li++){
+    const litSide=(li%2)?1:-1;
+    [-1,1].forEach(side=>{
+      const yTop=TUBE_CY+1.6, wl=wallLat(yTop)*side;
+      const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.1,8,8),bulbMat);
+      bulb.position.set(x, yTop, wl-side*0.5); g.add(bulb);
+      if(li%2===0 && side===litSide){
+        const pt=new THREE.PointLight(lampCol, red?5:8, 26, 2); pt.position.set(x,yTop,wl-side*0.5); g.add(pt);
+      }
+    });
+  }
+  // affiches collées sur la paroi (hauteur d'œil)
+  posters.forEach((p,i)=>{
+    const x=xa+len*(i+0.5)/posters.length;
+    const side=(i%2)?1:-1, wl=wallLat(2.3)*side;
+    addPoster(g, p[0], p[1], new THREE.Vector3(x,2.3, wl-side*0.15), side>0?-Math.PI/2:Math.PI/2, 1.1);
+  });
+  return g;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  VIADUC procédural : tablier + piles + garde-corps + immeubles silhouettes
+// ─────────────────────────────────────────────────────────────────────────────
+function buildViaduc(xa,xb){
+  const g=new THREE.Group(); scene.add(g);
+  const len=xb-xa, mid=(xa+xb)/2;
+  // tablier béton
+  const deckMat=new THREE.MeshStandardMaterial({color:0x6b6358,roughness:0.95,metalness:0,envMapIntensity:0.7});
+  const deck=new THREE.Mesh(new THREE.BoxGeometry(len,0.8,9),deckMat); deck.position.set(mid,-0.6,0); g.add(deck);
+  // ballast + rails sur le tablier
+  const railMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.16,metalness:1,envMapIntensity:2.4});
+  const tieMat=new THREE.MeshStandardMaterial({color:0x2a241b,roughness:1});
+  for(let x=xa;x<xb;x+=0.7){const t=new THREE.Mesh(new THREE.BoxGeometry(0.26,0.12,2.6),tieMat);t.position.set(x,-0.1,0);g.add(t);}
+  [-0.7175,0.7175].forEach(z=>{const r=new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(xa,0.02,z),new THREE.Vector3(xb,0.02,z)),2,0.07,8,false),railMat);g.add(r);});
+  // garde-corps métal des deux côtés (poutres + montants)
+  const steel=new THREE.MeshStandardMaterial({color:0x3b3f46,roughness:0.5,metalness:0.9,envMapIntensity:1.4});
+  [-1,1].forEach(side=>{
+    const z=side*4.3;
+    const rail=new THREE.Mesh(new THREE.BoxGeometry(len,0.12,0.12),steel);rail.position.set(mid,1.1,z);g.add(rail);
+    const rail2=new THREE.Mesh(new THREE.BoxGeometry(len,0.12,0.12),steel);rail2.position.set(mid,0.55,z);g.add(rail2);
+    for(let x=xa;x<xb;x+=3){const p=new THREE.Mesh(new THREE.BoxGeometry(0.12,1.2,0.12),steel);p.position.set(x,0.5,z);g.add(p);}
+  });
+  // piles sous le tablier
+  const pierMat=new THREE.MeshStandardMaterial({color:0x56504a,roughness:1,metalness:0});
+  for(let x=xa+12;x<xb;x+=28){const p=new THREE.Mesh(new THREE.BoxGeometry(2.4,30,5),pierMat);p.position.set(x,-16,0);g.add(p);}
+  // sol lointain (ville en contrebas, dans la brume)
+  const groundMat=new THREE.MeshStandardMaterial({color:0x2a2e36,roughness:1,metalness:0});
+  const gnd=new THREE.Mesh(new THREE.PlaneGeometry(len+400,900),groundMat);gnd.rotation.x=-Math.PI/2;gnd.position.set(mid,-32,0);g.add(gnd);
+  // immeubles haussmanniens en SILHOUETTES, plusieurs profondeurs, jamais de près
+  const bMat=[0x3a3f49,0x323740,0x2b2f38].map(c=>new THREE.MeshStandardMaterial({color:c,roughness:1,metalness:0,envMapIntensity:0.4}));
+  let seed=1234; const rnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff;};
+  [70,120,180].forEach((depth,layer)=>{
+    [-1,1].forEach(side=>{
+      for(let x=xa-40;x<xb+40;x+=10+rnd()*8){
+        const h=14+rnd()*26-layer*2;
+        const w0=8+rnd()*10;
+        const b=new THREE.Mesh(new THREE.BoxGeometry(w0,h,w0),bMat[layer]);
+        b.position.set(x, -32+h/2, side*(depth+rnd()*30));
+        // toit mansardé : petit prisme
+        g.add(b);
+        if(layer===0){const roof=new THREE.Mesh(new THREE.BoxGeometry(w0,3,w0),bMat[1]);roof.position.set(x,-32+h+1.5,side*(depth+rnd()*30));}
+      }
+    });
+  });
+  return g;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  AIGUILLAGE : la voie se dédouble puis se rejoint avant le terminus
+// ─────────────────────────────────────────────────────────────────────────────
+function buildSwitch(xa,xb){
+  const g=new THREE.Group(); scene.add(g);
+  const len=xb-xa;
+  // tube sombre englobant (on reste en souterrain)
+  const w=concreteSet(Math.round(len/3), Math.round(2*Math.PI*TUBE_R/3));
+  const tube=new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(xa,TUBE_CY,0),new THREE.Vector3(xb,TUBE_CY,0)),Math.round(len/4),TUBE_R+2,20,false),
+    new THREE.MeshStandardMaterial({map:w.d,normalMap:w.n,roughnessMap:w.r,color:0x4e4842,roughness:1,metalness:0,side:THREE.BackSide,envMapIntensity:0.25}));
+  g.add(tube);
+  const railMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.18,metalness:1,envMapIntensity:1.8});
+  const tieMat=new THREE.MeshStandardMaterial({color:0x19150f,roughness:1});
+  // deux voies qui s'écartent (Z = ±offset) puis reviennent à 0
+  const branch=x=>{const t=clamp((x-xa)/len,0,1); return Math.sin(t*Math.PI)*5.0;}; // 0 aux extrémités, 5 au milieu
+  [-1,1].forEach(dir=>{
+    for(let x=xa;x<xb;x+=0.7){const zc=dir*branch(x);const t=new THREE.Mesh(new THREE.BoxGeometry(0.26,0.1,2.4),tieMat);t.position.set(x,0.03,zc);g.add(t);}
+    const N=80, pts=[];for(let i=0;i<=N;i++){const x=xa+len*i/N;pts.push(new THREE.Vector3(x,0.08,dir*branch(x)));}
+    const c=new THREE.CatmullRomCurve3(pts);
+    [-0.7175,0.7175].forEach(zo=>{
+      const p2=pts.map(p=>p.clone().add(new THREE.Vector3(0,0,zo)));
+      const r=new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(p2),N,0.07,6,false),railMat);g.add(r);
+    });
+  });
+  // quelques lampes froides
+  for(let x=xa+6;x<xb;x+=14){const pt=new THREE.PointLight(0x9fb0c8,5,30,2);pt.position.set(x,TUBE_CY+2,0);g.add(pt);
+    const b=new THREE.Mesh(new THREE.SphereGeometry(0.12,8,8),new THREE.MeshStandardMaterial({color:0xcfe0ff,emissive:0xaac0ff,emissiveIntensity:2.2}));b.position.set(x,TUBE_CY+2,0);g.add(b);}
+  return g;
+}
+
+// ── Post-processing ──
+let composer, grainPass;
+{
+  composer=new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene,camera));
+  if(!DEBUG) composer.addPass(new UnrealBloomPass(new THREE.Vector2(canvas.clientWidth,canvas.clientHeight), IS_MOBILE?0.32:0.42, 0.45, 0.9));
+  composer.addPass(new OutputPass());
+  const GrainShader={uniforms:{tDiffuse:{value:null},time:{value:0},strength:{value:2.5/255}},
+    vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader:`uniform sampler2D tDiffuse;uniform float time;uniform float strength;varying vec2 vUv;
+    float rand(vec2 c){return fract(sin(dot(c,vec2(12.9898,78.233)))*43758.5453);}
+    void main(){vec4 c=texture2D(tDiffuse,vUv);c.rgb+=(rand(vUv+mod(time,100.))*2.-1.)*strength;gl_FragColor=c;}`};
+  if(!DEBUG){grainPass=new ShaderPass(GrainShader);composer.addPass(grainPass);}
+}
+resize();
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  CHARGEMENT
+// ─────────────────────────────────────────────────────────────────────────────
+await MeshoptDecoder.ready;
+const gloader=new GLTFLoader(); gloader.setMeshoptDecoder(MeshoptDecoder);
+const load=(url,onp)=>new Promise((res,rej)=>gloader.load(url,res,onp,rej));
+
+const NYC_RE=/cartelsalida|cartelinformativo|cartelpilar|joineddecals|numerovias|megafono|semaforo/i;
+const GLASS_RE=/cristal|ventana|window|glass|vitre/;
+const NOTGLASS_RE=/marco|goma|soporte|apoya|frame|handle|cover|rubber|console|speedindicator/;
+
+function fixTrainMaterials(car){
+  const glassMat=new THREE.MeshStandardMaterial({color:0x0e1316,metalness:0,roughness:0.07,transparent:true,opacity:0.28,envMapIntensity:1.7,side:THREE.DoubleSide,depthWrite:false});
+  car.traverse(o=>{
+    if(!o.isMesh)return; o.frustumCulled=false;
+    const mn=(o.name||'').toLowerCase();
+    if(!DEBUG && GLASS_RE.test(mn) && !NOTGLASS_RE.test(mn)){o.material=glassMat;o.layers.enable(1);return;}
+    const mats=Array.isArray(o.material)?o.material:[o.material];
+    mats.forEach(m=>{if(!m)return;const name=(m.name||'').toLowerCase();const isGlass=name.includes('black');
+      if(m.transparent&&!m.alphaMap&&!isGlass){m.transparent=false;m.depthWrite=true;m.opacity=1;}
+      if(!DEBUG && !isGlass && !name.includes('interior') && !name.includes('asientos')){
+        if(m.isMeshStandardMaterial){m.metalness=1;m.roughness=0.30;m.envMapIntensity=2.0;}
+      }
+      m.needsUpdate=true;
+    });
+    o.layers.enable(1);
+  });
+}
+
+// Station : retire panneaux NYC, répare matériaux transparents à tort
+function prepStation(root){
+  const rm=[];
+  root.traverse(o=>{
+    if(!o.isMesh)return;
+    if(NYC_RE.test(o.name||'')){rm.push(o);return;}
+    const mats=Array.isArray(o.material)?o.material:[o.material];
+    mats.forEach(m=>{if(!m)return;
+      if(m.transparent&&!m.alphaMap){m.transparent=false;m.depthWrite=true;m.opacity=1;}
+      if(m.isMeshStandardMaterial){m.envMapIntensity=0.5;}
+      m.needsUpdate=true;});
+  });
+  rm.forEach(o=>o.parent&&o.parent.remove(o));
+  return rm.length;
+}
+
+let trainGroup=new THREE.Group(); scene.add(trainGroup);
+let trainCar=null, trainHalfLen=25;
+let ready=false;
+
+try{
+  setLoad(8,'Train…');
+  const tg=await load(IS_MOBILE?'/models/r46_train_mobile.glb':'/models/r46_train_desktop.glb', x=>{if(x.total)setLoad(8+32*x.loaded/x.total,'Train…');});
+  const car=tg.scene; car.updateMatrixWorld(true);
+  const box=new THREE.Box3().setFromObject(car); const size=box.getSize(new THREE.Vector3());
+  car.scale.z = 3.05/size.z;                     // correction largeur (R46 ≈ 3,05 m)
+  car.updateMatrixWorld(true);
+  const b2=new THREE.Box3().setFromObject(car); const s2=b2.getSize(new THREE.Vector3());
+  // oriente le train selon +X (modèle long sur X déjà), pose les roues sur Y=0, centre Z
+  car.position.set(-(b2.min.x+b2.max.x)/2, -b2.min.y, -(b2.min.z+b2.max.z)/2);
+  fixTrainMaterials(car);
+  trainGroup.add(car); trainCar=car; trainHalfLen=s2.x/2;
+  // phares : spots vers l'avant (+X)
+  [-0.9,0.9].forEach(zo=>{const hl=new THREE.SpotLight(0xfff2d8,26,70,Math.PI*0.10,0.4,1.6);hl.position.set(trainHalfLen,1.7,zo);hl.target.position.set(trainHalfLen+30,0.1,zo);trainGroup.add(hl,hl.target);});
+  // intérieur chaud
+  for(let x=-trainHalfLen*0.75;x<=trainHalfLen*0.75+0.1;x+=trainHalfLen*0.75){const il=new THREE.PointLight(0xffd8a0,2.2,22,1.5);il.position.set(x,2.4,0);trainGroup.add(il);}
+
+  setLoad(44,'Station…');
+  const sg=await load('/models/station_clean.glb', x=>{if(x.total)setLoad(44+30*x.loaded/x.total,'Station…');});
+  const stA=sg.scene; const nRem=prepStation(stA);
+  // Aligne la station : voie locale (railY≈-1.1, trackZ≈-3.5) → monde (Y=0, Z=0)
+  const ST_Y=1.12, ST_Z=3.5;
+  stA.position.set(0, ST_Y, ST_Z); scene.add(stA);
+  // Terminus : station réutilisée, retournée pour que sa bouche fasse face au train
+  const stB=sg.scene.clone(true);
+  stB.position.set(SEG.stationB[0]+100, ST_Y, -ST_Z); stB.rotation.y=Math.PI; scene.add(stB);
+
+  setLoad(78,'Décors…');
+  buildTunnel(SEG.tunnel[0], SEG.tunnel[1], {posters:[['La 13 est blindée'],['Encore 8 minutes'],['Le métro vu de dedans']]});
+  buildViaduc(SEG.viaduc[0], SEG.viaduc[1]);
+  buildTunnel(SEG.redtun[0], SEG.redtun[1], {red:true, posters:[['Ça contrôle','à Châtelet'],['Contrôleurs','signalés']]});
+  buildSwitch(SEG.switch[0], SEG.switch[1]);
+
+  // affiches Veski sur le quai de départ
+  const quai=new THREE.Group(); scene.add(quai);
+  addPoster(quai,'Le métro','vu de dedans',new THREE.Vector3(-30,2.6,ST_Z+2.0),-Math.PI/2,1.4);
+  addPoster(quai,'Signale,','protège',new THREE.Vector3(-14,2.6,ST_Z+2.0),-Math.PI/2,1.4);
+  addPoster(quai,'Bastille',null,new THREE.Vector3(2,2.6,ST_Z+2.0),-Math.PI/2,1.4);
+
+  console.log(`[READY] trainHalfLen=${trainHalfLen.toFixed(1)} NYCremoved=${nRem}`);
+  setLoad(100,'Prêt'); setTimeout(hideLoader,500);
+  ready=true; window.__ready=true;
+}catch(e){ console.error('[LOAD]',e); ltext.textContent='Erreur de chargement'; window.__ready=true; }
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  TIMELINE (scroll 0..1) — tout est piloté par keyframes, aucune coupure
+// ─────────────────────────────────────────────────────────────────────────────
+// Position du centre du train le long de +X
+const KX=[
+  [0.00,-14],[0.05,-10],[0.11,30],[0.19,100],[0.30,235],[0.37,372],
+  [0.47,470],[0.55,560],[0.63,650],[0.72,745],[0.80,870],[0.90,975],[1.00,1090],
+];
+// Caméra : offset relatif au centre train [along(+X), up(Y monde), lat(+Z)] + cible [alongL, Y, latL]
+// (toujours lat > 0 → jamais de traversée du train)
+const KCAM=[
+  [0.00, 16,2.7, 8.5,  -4,1.7,0],   // quai : trois-quarts avant
+  [0.08, 10,2.7, 7.5,  -6,1.7,0],
+  [0.16,  0,2.6, 4.2,  14,1.7,0],   // bascule derrière/à côté vers l'entrée du tunnel
+  [0.22, -2,2.5, 3.7,  16,1.7,0],   // tunnel : flanc serré (≈ étape C)
+  [0.33, -2,2.5, 3.7,  16,1.7,0],
+  [0.38,-10,4.0, 7.0,  12,2.2,0],   // sortie tunnel : on recule
+  [0.47,-26,20.0,42.0, 10,3.0,0],   // viaduc : plan très large, haut
+  [0.55,-22,16.0,38.0, 12,3.0,0],
+  [0.61,-10,4.0, 7.0,  14,2.0,0],   // on resserre avant le tunnel rouge
+  [0.66, -2,2.5, 3.7,  16,1.7,0],   // tunnel rouge : flanc
+  [0.74, -2,2.5, 3.7,  16,1.7,0],
+  [0.80,-34,9.0, 2.0,  22,1.2,0],   // aiguillage : surélevé, derrière → on voit les 2 voies
+  [0.88,-20,5.0, 6.0,  16,1.6,0],
+  [0.95,-14,2.8, 8.0,  6,1.7,0],    // terminus : retour trois-quarts
+  [1.00,-13,2.7, 8.5,  4,1.7,0],
+];
+// Brume [r,g,b, densité, exposition, envIntensity]
+const KFOG=[
+  [0.00, 0x0a0c10, 0.012, 1.18, 0.5],
+  [0.14, 0x0a0c10, 0.013, 1.15, 0.5],
+  [0.20, 0x0e0b07, 0.038, 1.15, 0.30],  // tunnel : sombre et dense
+  [0.34, 0x0e0b07, 0.038, 1.10, 0.30],
+  [0.40, 0x253046, 0.012, 1.05, 0.9],   // sortie → aube
+  [0.50, 0x44526b, 0.0050,1.00, 1.15],  // viaduc plein jour levant
+  [0.58, 0x3a475f, 0.007, 1.04, 1.0],
+  [0.64, 0x180605, 0.040, 1.12, 0.28],  // tunnel rouge sombre
+  [0.76, 0x180605, 0.040, 1.10, 0.28],
+  [0.80, 0x100d09, 0.028, 1.12, 0.32],  // aiguillage
+  [0.90, 0x171920, 0.018, 1.12, 0.5],   // approche terminus
+  [1.00, 0x20242c, 0.012, 1.15, 0.6],
+];
+function sampleVec(KF, s, cols){
+  let a=KF[0], b=KF[KF.length-1];
+  for(let i=0;i<KF.length-1;i++){if(s>=KF[i][0]&&s<=KF[i+1][0]){a=KF[i];b=KF[i+1];break;}}
+  const span=b[0]-a[0]||1, t=smooth(clamp((s-a[0])/span,0,1));
+  const out=[];for(let k=1;k<=cols;k++)out.push(L(a[k],b[k],t));return out;
+}
+function sampleX(s){
+  let a=KX[0],b=KX[KX.length-1];
+  for(let i=0;i<KX.length-1;i++){if(s>=KX[i][0]&&s<=KX[i+1][0]){a=KX[i];b=KX[i+1];break;}}
+  const span=b[0]-a[0]||1,t=smooth(clamp((s-a[0])/span,0,1));return L(a[1],b[1],t);
+}
+const _fogCol=new THREE.Color();
+function applyFog(s){
+  const a=KFOG; let p=a[0],q=a[a.length-1];
+  for(let i=0;i<a.length-1;i++){if(s>=a[i][0]&&s<=a[i+1][0]){p=a[i];q=a[i+1];break;}}
+  const span=q[0]-p[0]||1,t=smooth(clamp((s-p[0])/span,0,1));
+  _fogCol.set(p[1]).lerp(new THREE.Color(q[1]),t);
+  scene.fog.color.copy(_fogCol); scene.background.copy(_fogCol);
+  scene.fog.density=L(p[2],q[2],t);
+  if(!DEBUG) renderer.toneMappingExposure=L(p[3],q[3],t);
+  scene.environmentIntensity=L(p[4],q[4],t);
+  // Sur le viaduc, révèle le vrai ciel : fondu d'opacité du dôme (aucune coupure)
+  const open=clamp((s-0.39)/0.05,0,1)*clamp((0.63-s)/0.05,0,1);
+  if(skyDome){ skyDome.material.opacity=open; skyDome.visible=open>0.001; }
+}
+
+// ── Récit : apparition/disparition des beats ──
+const BEATS=[
+  ['b-title', 0.00,0.09],['b-depart',0.09,0.15],['b-tunnel1',0.22,0.30],['b-tunnel2',0.30,0.36],
+  ['b-viaduc',0.46,0.57],['b-red',0.66,0.75],['b-switch',0.79,0.86],['b-end',0.93,1.01],
+];
+const beatEls=BEATS.map(b=>[document.getElementById(b[0]),b[1],b[2]]);
+function applyBeats(s){beatEls.forEach(([el,a,b])=>{el.classList.toggle('on', s>=a&&s<b);});}
+
+// ── Scroll ──
+let scrollT=0, target=0;
+addEventListener('scroll',()=>{const h=document.getElementById('scroll-driver').getBoundingClientRect().height-innerHeight;target=h>0?clamp(scrollY/h,0,1):0;},{passive:true});
+window.__seek=t=>{target=clamp(t,0,1);};           // pour captures
+if(Q.has('t')){ const t0=parseFloat(Q.get('t')); scrollT=target=t0; }
+
+const CAP=Q.has('cap');            // mode capture : rendu à la demande, pas de boucle continue
+const _eye=new THREE.Vector3(), _look=new THREE.Vector3();
+let last=performance.now(), breath=0;
+// Une passe de mise à jour + rendu. snap=true : la caméra se place exactement à `target` (capture).
+function step(dt, snap){
+  const now=performance.now();
+  if(snap){ scrollT=target; }
+  else scrollT += (target-scrollT)*Math.min(1,dt*(Q.has('t')?60:5.5));
+  const s=clamp(scrollT,0,1);
+
+  if(ready){
+    const trainX=sampleX(s);
+    trainGroup.position.set(trainX,0,0);
+    const cam=sampleVec(KCAM,s,6);   // along,up,lat, lookAlong,lookY,lookLat
+    breath+=dt*0.4;
+    _eye.set(trainX+cam[0]+Math.sin(breath*1.3)*0.02, cam[1]+Math.sin(breath*0.9)*0.015, cam[2]);
+    camera.position.copy(_eye);
+    _look.set(trainX+cam[3], cam[4], cam[5]);
+    camera.lookAt(_look);
+    // override caméra pour inspection : ?cam=x,y,z,lx,ly,lz
+    if(Q.has('cam')){const a=Q.get('cam').split(',').map(Number);camera.position.set(a[0],a[1],a[2]);camera.lookAt(a[3],a[4],a[5]);}
+    if(skyDome) skyDome.position.copy(camera.position);
+    applyFog(s);
+    applyBeats(s);
+    document.getElementById('progress').style.width=(s*100)+'%';
+    if(HUDON) hud.textContent=`s=${s.toFixed(3)} trainX=${trainX.toFixed(0)} cam=${_eye.x.toFixed(0)},${_eye.y.toFixed(1)},${_eye.z.toFixed(1)} fps=${fps}`;
+    window.__state={s:+s.toFixed(3),trainX:+trainX.toFixed(1),cam:_eye.toArray().map(v=>+v.toFixed(1))};
+  }
+  if(grainPass)grainPass.uniforms.time.value=now*0.001;
+  composer.render();
+}
+function frame(){
+  requestAnimationFrame(frame);
+  const now=performance.now(), dt=Math.min((now-last)/1000,0.05); last=now;
+  step(dt,false);
+  fpsCt++; if(now-fpsLast>500){fps=Math.round(fpsCt*1000/(now-fpsLast));fpsCt=0;fpsLast=now;}
+}
+// Capture : positionne exactement à t puis rend une seule frame (thread libre entre deux appels).
+window.__renderAt=t=>{ target=clamp(t,0,1); step(0,true); };
+let fps=0,fpsCt=0,fpsLast=performance.now();
+if(!CAP) frame();
+</script>
+</body>
+</html>
