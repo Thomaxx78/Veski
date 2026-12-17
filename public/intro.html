@@ -283,8 +283,10 @@ function buildTunnel(xa, xb, {red=false, posters=[]}={}){
     cc.toArray(col,i*3);
   }
   geo.setAttribute('color',new THREE.BufferAttribute(col,3));
-  const tube=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({map:w.d,normalMap:w.n,roughnessMap:w.r,vertexColors:true,
-    roughness:1,metalness:0,side:THREE.BackSide,color:red?0x6a4440:0x6d665b,envMapIntensity:0.3}));
+  const tubeMat=new THREE.MeshStandardMaterial({map:w.d,normalMap:w.n,roughnessMap:w.r,vertexColors:true,
+    roughness:1,metalness:0,side:THREE.BackSide,color:red?0x6a4440:0x6d665b,envMapIntensity:0.3});
+  tubeMat.normalScale.set(1.6,1.6);                  // béton plus rugueux (relief marqué)
+  const tube=new THREE.Mesh(geo,tubeMat);
   g.add(tube);
   // ballast + traverses + rails
   const bg=concreteSet(Math.round(len/1.5),2);
@@ -294,6 +296,33 @@ function buildTunnel(xa, xb, {red=false, posters=[]}={}){
   addTies(g, xa, xb, 0.65, tieMat);                 // traverses instanciées (1 draw call)
   const railMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.16,metalness:1,envMapIntensity:2.0});
   [-0.7175,0.7175].forEach(z=>{const r=new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(xa,0.08,z),new THREE.Vector3(xb,0.08,z)),2,0.07,8,false),railMat);g.add(r);});
+
+  // ── Réalisme métro : chemins de câbles, anneaux de voussoirs, trottoir technique ──
+  const M4=THREE.Matrix4, V3=THREE.Vector3;
+  // câbles longitudinaux le long des deux parois
+  const cableMat=new THREE.MeshStandardMaterial({color:0x14110d,roughness:0.85,metalness:0.1});
+  [-1,1].forEach(side=>[3.55,3.8,4.05].forEach((cy,ci)=>{
+    const cz=(wallLat(cy)-0.16-ci*0.035)*side;
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new V3(xa,cy,cz),new V3(xb,cy,cz)),2,0.045,6,false), cableMat));
+  }));
+  // consoles support de câbles tous les ~6 m (instanciées)
+  { const bp=[]; for(let x=xa+3;x<xb;x+=6)[-1,1].forEach(side=>bp.push([x,3.8,(wallLat(3.8)-0.08)*side]));
+    const br=new THREE.InstancedMesh(new THREE.BoxGeometry(0.05,0.62,0.26), new THREE.MeshStandardMaterial({color:0x26221b,roughness:0.9,metalness:0.3}), bp.length);
+    const m=new M4(); bp.forEach((p,i)=>{m.makeTranslation(p[0],p[1],p[2]);br.setMatrixAt(i,m);}); br.instanceMatrix.needsUpdate=true; br.frustumCulled=false; g.add(br); }
+  // anneaux de voussoirs (segments de lining) tous les 1.6 m (instanciés)
+  { const n=Math.floor(len/1.6);
+    const rings=new THREE.InstancedMesh(new THREE.TorusGeometry(TUBE_R-0.05,0.07,4,28),
+      new THREE.MeshStandardMaterial({map:w.d,normalMap:w.n,color:red?0x583834:0x5c554a,roughness:1,metalness:0,envMapIntensity:0.25}), n);
+    const m=new M4(), q=new THREE.Quaternion().setFromAxisAngle(new V3(0,1,0),Math.PI/2), one=new V3(1,1,1);
+    for(let i=0;i<n;i++){ m.compose(new V3(xa+0.8+i*1.6,TUBE_CY,0),q,one); rings.setMatrixAt(i,m); }
+    rings.instanceMatrix.needsUpdate=true; rings.frustumCulled=false; g.add(rings); }
+  // trottoir technique le long de la paroi côté caméra (+Z)
+  { const wy=0.55, wz=wallLat(wy)-0.55;
+    const walk=new THREE.Mesh(new THREE.BoxGeometry(len,0.12,1.0), new THREE.MeshStandardMaterial({color:0x3a352c,roughness:1,metalness:0,envMapIntensity:0.2}));
+    walk.position.set(mid,wy,wz); g.add(walk);
+    const kerb=new THREE.Mesh(new THREE.BoxGeometry(len,0.34,0.12), new THREE.MeshStandardMaterial({color:0x272219,roughness:1}));
+    kerb.position.set(mid,0.38,wz-0.5); g.add(kerb); }
+
   // lampes alternées : bulbes émissifs instanciés + quelques vraies PointLight
   const bulbMat=new THREE.MeshStandardMaterial({color:red?0xff6050:0xffeedd,emissive:red?0xff2a1a:0xffddaa,emissiveIntensity:red?2.4:3.0,roughness:0.5});
   const lampCol=red?0xff2a18:0xffe0b0;
